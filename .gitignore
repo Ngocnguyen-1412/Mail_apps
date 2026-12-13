@@ -1,0 +1,44 @@
+# Biến môi trường & cấu hình nhạy cảm (giữ lại các tệp .example)
+.env
+.env.local
+.env.*.local
+db.properties
+!.env.example
+!db.properties.example
+
+# Dữ liệu runtime cục bộ của Mail Workspace
+cache_attachments/
+attachments/
+data/
+*.log
+
+# Maven & Java build outputs
+target/
+build/
+out/
+bin/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+hs_err_pid*
+replay_pid*
+
+# VS Code / Eclipse / IntelliJ IDEA
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Hệ điều hành (Windows / macOS / Linux)
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+*~
