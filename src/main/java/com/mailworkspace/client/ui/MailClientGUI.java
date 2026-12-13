@@ -215,7 +215,7 @@ public class MailClientGUI extends JFrame {
         this.mailSyncService = mailSyncService;
         this.currentUser = loggedInUser;
         this.sessionPlainPassword = plainPassword == null ? "" : plainPassword;
-        this.tcpServerHost = loggedInUser.getTcpServerHost();
+        this.tcpServerHost = resolveEffectiveServerHost(loggedInUser.getTcpServerHost());
         this.tcpSmtpPort = loggedInUser.getSmtpServerPort();
         this.localSmtpService = new LocalSmtpClientService(this.tcpServerHost, this.tcpSmtpPort);
         this.gmailRelayService = new GmailSmtpRelayService();
@@ -1195,12 +1195,12 @@ public class MailClientGUI extends JFrame {
         }
         int prev = cbComposeChannel.getSelectedIndex();
         cbComposeChannel.removeAllItems();
-        cbComposeChannel.addItem("1. TCP/IP Mail Server (" + tcpServerHost + ":" + tcpSmtpPort + " / Lưu Database)");
+        cbComposeChannel.addItem("1. TCP/IP Mail Server");
         if (!savedGmailAddress.isEmpty() && !savedGmailAppPass.isEmpty()) {
             String status = gmailVerified ? "Đã xác nhận" : "Đã lưu";
-            cbComposeChannel.addItem("2. Gmail Thực tế (" + savedGmailAddress + " - " + status + ")");
+            cbComposeChannel.addItem("2. Gmail");
         } else {
-            cbComposeChannel.addItem("2. Gmail Thực tế (Chưa cấu hình - Bấm 'Cài đặt Gmail thật')");
+            cbComposeChannel.addItem("2. Gmail(Chưa cấu hình - Bấm 'Cài đặt Gmail thật')");
         }
         if (prev >= 0 && prev < cbComposeChannel.getItemCount()) {
             cbComposeChannel.setSelectedIndex(prev);
@@ -1285,14 +1285,12 @@ public class MailClientGUI extends JFrame {
                     txtComposeBody.setText("");
                     selectedComposeAttachmentFile = null;
                     JOptionPane.showMessageDialog(this,
-                            statusMsg,
-                            "Gửi thư thành công", JOptionPane.INFORMATION_MESSAGE);
+                            "Đã gửi thư tới " + toEmail + " thành công!");
                     viewingInbox = false;
                     switchNavigation(1);
                 } else {
                     JOptionPane.showMessageDialog(this,
-                            statusMsg,
-                            "Gửi thư thất bại", JOptionPane.ERROR_MESSAGE);
+                            "Gửi thư thất bại");
                 }
             });
         }).start();
@@ -1985,12 +1983,21 @@ public class MailClientGUI extends JFrame {
         }).start();
     }
 
+    private String resolveEffectiveServerHost(String dbHost) {
+    String envHost = ServerProperties.DEFAULT_SERVER_HOST;
+    if (envHost != null && !envHost.isBlank()
+            && !"127.0.0.1".equals(envHost) && !"localhost".equalsIgnoreCase(envHost)) {
+        return envHost;
+    }
+    return (dbHost == null || dbHost.isBlank()) ? ServerProperties.DEFAULT_SERVER_HOST : dbHost.trim();
+}
+
     private void loadUserSettings() {
         savedGmailAddress = currentUser.getRealGmailAddress();
         savedGmailAppPass = currentUser.getGmailAppPassword();
         gmailVerified = currentUser.isGmailLinked();
         activeReceiveProtocol = currentUser.getReceiveProtocol();
-        tcpServerHost = currentUser.getTcpServerHost();
+        tcpServerHost = resolveEffectiveServerHost(currentUser.getTcpServerHost());
         tcpSmtpPort = currentUser.getSmtpServerPort();
 
         localSmtpService.updateEndpoint(tcpServerHost, tcpSmtpPort);
