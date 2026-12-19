@@ -9,7 +9,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -19,10 +22,6 @@ import com.mailworkspace.model.EmailMessage;
 import com.mailworkspace.model.UserAccount;
 import com.mailworkspace.util.ValidationUtil;
 
-/**
- * Phương thức 2: Xác thực & gửi Gmail thực tế qua smtp.gmail.com:587 (Raw Socket -> STARTTLS -> SSLSocket)
- * kế thừa trực tiếp thuật toán MIME Multipart Base64 chuẩn RFC 2045 (76 ký tự/dòng) từ mã nguồn mẫu.
- */
 public class GmailSmtpRelayService {
     private final String smtpHost;
     private final int tlsPort;
@@ -41,9 +40,6 @@ public class GmailSmtpRelayService {
         return lastStatusMessage;
     }
 
-    /**
-     * Kiểm tra kết nối STARTTLS + AUTH LOGIN với smtp.gmail.com:587 bằng App Password 16 ký tự.
-     */
     public boolean verifyGmailAppPassword(String gmailAddress, String appPassword) {
         String gmailUser = ValidationUtil.normalizeEmail(gmailAddress);
         String cleanPass = appPassword == null ? "" : appPassword.replace(" ", "").trim();
@@ -98,10 +94,16 @@ public class GmailSmtpRelayService {
         }
     }
 
-    /**
-     * Gửi email thật tới Internet qua Gmail STARTTLS 587 hỗ trợ đính kèm tệp MIME Multipart Base64.
-     */
     public boolean sendRealGmail(UserAccount user, EmailMessage msg, File attachmentFile) {
+        List<File> files = (attachmentFile == null) ? Collections.emptyList() : Collections.singletonList(attachmentFile);
+        return sendRealGmail(user, msg, files);
+    }
+
+    public boolean sendRealGmail(UserAccount user, EmailMessage msg, List<File> attachmentFiles) {
+        if (user == null || msg == null) {
+            lastStatusMessage = "Thiếu thông tin tài khoản hoặc nội dung thư!";
+            return false;
+        }
         String gmailUser = ValidationUtil.normalizeEmail(user.getRealGmailAddress());
         String appPass = user.getGmailAppPassword().replace(" ", "").trim();
         String senderDisplay = ValidationUtil.normalizeEmail(msg.getSenderEmail().isBlank() ? user.getEmail() : msg.getSenderEmail());
@@ -114,6 +116,15 @@ public class GmailSmtpRelayService {
         if (!ValidationUtil.isValidEmailSyntax(recipient)) {
             lastStatusMessage = "Địa chỉ Email người nhận '" + msg.getRecipientEmail() + "' không đúng cú pháp!";
             return false;
+        }
+
+        List<File> validFiles = new ArrayList<>();
+        if (attachmentFiles != null) {
+            for (File f : attachmentFiles) {
+                if (f != null && f.exists() && f.isFile()) {
+                    validFiles.add(f);
+                }
+            }
         }
 
         Socket rawSocket = null;
@@ -171,33 +182,42 @@ public class GmailSmtpRelayService {
             String subject = msg.getSubject().isBlank() ? "(Không có chủ đề)" : msg.getSubject();
             String encodedSubject = "=?UTF-8?B?"
                     + Base64.getEncoder().encodeToString(subject.getBytes(StandardCharsets.UTF_8)) + "?=";
+            String safeBody = normalizeSmtpBody(msg.getBody());
 
-            writer.print("From: \"" + senderDisplay + "\" <" + gmailUser + ">\r\n");
-            writer.print("Reply-To: " + senderDisplay + "\r\n");
+            writer.print("From: \"" + sanitizeHeaderValue(senderDisplay) + "\" <" + gmailUser + ">\r\n");
+            writer.print("Reply-To: " + sanitizeHeaderValue(senderDisplay) + "\r\n");
             writer.print("To: " + recipient + "\r\n");
             writer.print("Subject: " + encodedSubject + "\r\n");
             writer.print("MIME-Version: 1.0\r\n");
 
-            if (attachmentFile == null || !attachmentFile.exists() || !attachmentFile.isFile()) {
-                writer.print("Content-Type: text/plain; charset=UTF-8\r\n\r\n");
-                writer.print(msg.getBody() + "\r\n");
+            if (validFiles.isEmpty()) {
+                writer.print("Content-Type: text/plain; charset=UTF-8\r\n");
+                writer.print("Content-Transfer-Encoding: 8bit\r\n\r\n");
+                writer.print(safeBody + "\r\n");
             } else {
-                byte[] fileBytes = Files.readAllBytes(attachmentFile.toPath());
-                String attachName = attachmentFile.getName();
                 String boundary = "====VKU_MAIL_BOUNDARY_" + System.currentTimeMillis() + "====";
-                String mimeWrappedBase64 = Base64.getMimeEncoder(76, new byte[]{'\r', '\n'}).encodeToString(fileBytes);
 
                 writer.print("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n");
                 writer.print("--" + boundary + "\r\n");
                 writer.print("Content-Type: text/plain; charset=UTF-8\r\n");
                 writer.print("Content-Transfer-Encoding: 8bit\r\n\r\n");
-                writer.print(msg.getBody() + "\r\n\r\n");
+                writer.print(safeBody + "\r\n\r\n");
 
-                writer.print("--" + boundary + "\r\n");
-                writer.print("Content-Type: application/octet-stream; name=\"" + attachName + "\"\r\n");
-                writer.print("Content-Disposition: attachment; filename=\"" + attachName + "\"\r\n");
-                writer.print("Content-Transfer-Encoding: base64\r\n\r\n");
-                writer.print(mimeWrappedBase64 + "\r\n\r\n");
+                for (File attachmentFile : validFiles) {
+                    byte[] fileBytes = Files.readAllBytes(attachmentFile.toPath());
+                    String attachName = encodeMimeFileName(attachmentFile.getName());
+                    String mimeType = Files.probeContentType(attachmentFile.toPath());
+                    if (mimeType == null || mimeType.isBlank()) {
+                        mimeType = "application/octet-stream";
+                    }
+                    String mimeWrappedBase64 = Base64.getMimeEncoder(76, new byte[]{'\r', '\n'}).encodeToString(fileBytes);
+
+                    writer.print("--" + boundary + "\r\n");
+                    writer.print("Content-Type: " + sanitizeHeaderValue(mimeType) + "; name=\"" + attachName + "\"\r\n");
+                    writer.print("Content-Disposition: attachment; filename=\"" + attachName + "\"\r\n");
+                    writer.print("Content-Transfer-Encoding: base64\r\n\r\n");
+                    writer.print(mimeWrappedBase64 + "\r\n\r\n");
+                }
                 writer.print("--" + boundary + "--\r\n");
             }
 
@@ -225,6 +245,48 @@ public class GmailSmtpRelayService {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private String normalizeSmtpBody(String rawBody) {
+        String normalized = (rawBody == null ? "" : rawBody)
+                .replace("\r\n", "\n")
+                .replace("\r", "\n");
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                sb.append("\r\n");
+            }
+            String line = lines[i];
+            if (line.startsWith(".")) {
+                sb.append('.');
+            }
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    private String sanitizeHeaderValue(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("\r", "").replace("\n", "").replace("\"", "'").trim();
+    }
+
+    private String encodeMimeFileName(String rawName) {
+        String clean = sanitizeHeaderValue(rawName == null ? "attachment" : rawName);
+        boolean pureAscii = true;
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            if (c < 32 || c > 126) {
+                pureAscii = false;
+                break;
+            }
+        }
+        if (pureAscii) {
+            return clean;
+        }
+        return "=?UTF-8?B?" + Base64.getEncoder().encodeToString(clean.getBytes(StandardCharsets.UTF_8)) + "?=";
     }
 
     private String sendCmd(PrintWriter writer, BufferedReader reader, String cmd) throws Exception {

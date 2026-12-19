@@ -16,9 +16,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * Tầng truy xuất CSDL cho bảng emails (Lưu thư + tệp trong Transaction, truy vấn Inbox/Sent/Search, đọc, xóa mềm).
- */
 public class EmailRepository {
     private final AttachmentRepository attachmentRepo;
 
@@ -30,9 +27,6 @@ public class EmailRepository {
         this.attachmentRepo = attachmentRepo;
     }
 
-    /**
-     * Lưu bức thư và toàn bộ tệp đính kèm trong cùng một PostgreSQL Transaction.
-     */
     public int saveEmail(EmailMessage email) throws SQLException {
         String sender = ValidationUtil.normalizeEmail(email.getSenderEmail());
         String recipient = ValidationUtil.normalizeEmail(email.getRecipientEmail());
@@ -170,6 +164,22 @@ public class EmailRepository {
         return Optional.empty();
     }
 
+    public Optional<EmailMessage> findByIdWithFullAttachments(int emailId) throws SQLException {
+        String sql = "SELECT * FROM emails WHERE email_id = ?";
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, emailId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    EmailMessage msg = mapRow(rs);
+                    msg.setAttachments(attachmentRepo.findByEmailIdWithData(emailId));
+                    return Optional.of(msg);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
     public boolean markAsRead(int emailId) throws SQLException {
         String sql = "UPDATE emails SET is_read = TRUE WHERE email_id = ?";
         try (Connection conn = DatabaseConfig.getConnection();
@@ -179,9 +189,6 @@ public class EmailRepository {
         }
     }
 
-    /**
-     * Xóa mềm thư khỏi Hộp thư đến hoặc Thư đã gửi mà không ảnh hưởng người còn lại.
-     */
     public boolean markDeleted(int emailId, String actorEmail) throws SQLException {
         String normalized = ValidationUtil.normalizeEmail(actorEmail);
         String sql = """

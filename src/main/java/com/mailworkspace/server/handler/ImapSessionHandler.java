@@ -6,9 +6,11 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import com.mailworkspace.model.ChatGroup;
 import com.mailworkspace.model.ChatMessage;
 import com.mailworkspace.model.EmailAttachment;
 import com.mailworkspace.model.EmailMessage;
@@ -21,11 +23,6 @@ import com.mailworkspace.server.ServerMonitorService;
 import com.mailworkspace.util.JsonUtil;
 import com.mailworkspace.util.ValidationUtil;
 
-/**
- * Xử lý phiên kết nối IMAP & Workspace trên cổng 1143.
- * Hỗ trợ đầy đủ các lệnh: AUTH_REGISTER, AUTH_LOGIN, AUTH_LOGOUT, AUTH_PASSWD, CFG_GMAIL, CFG_PROTOCOL,
- * IMAP_INBOX, IMAP_SENT, RETR, MAIL_READ, MAIL_DEL, ATTACH_GET, CHAT_CONTACTS, CHAT_SEND, CHAT_HISTORY, QUIT.
- */
 public class ImapSessionHandler implements Runnable {
     private final Socket clientSocket;
     private final UserRepository userRepo;
@@ -89,6 +86,7 @@ public class ImapSessionHandler implements Runnable {
                 case "AUTH_PASSWD" -> handleChangePassword(parts, out);
                 case "CFG_GMAIL" -> handleConfigGmail(parts, out);
                 case "CFG_PROTOCOL" -> handleConfigProtocol(parts, out);
+                case "CFG_SIGNATURE" -> handleConfigSignature(line, out);
                 case "IMAP_INBOX" -> handleImapInbox(parts, out);
                 case "IMAP_SENT" -> handleImapSent(parts, out);
                 case "RETR" -> {
@@ -98,12 +96,18 @@ public class ImapSessionHandler implements Runnable {
                         handleRetr(Integer.parseInt(parts[1].trim()), out);
                     }
                 }
+                case "MAIL_FWD_DATA" -> handleForwardData(parts, out);
                 case "MAIL_READ" -> handleMarkRead(parts, out);
                 case "MAIL_DEL" -> handleDeleteMail(parts, out);
                 case "ATTACH_GET" -> handleGetAttachment(parts, out);
                 case "CHAT_CONTACTS" -> handleChatContacts(parts, out);
                 case "CHAT_SEND" -> handleChatSend(line, out);
+                case "CHAT_MULTI_SEND" -> handleChatMultiSend(line, out);
                 case "CHAT_HISTORY" -> handleChatHistory(parts, out);
+                case "GROUP_CREATE" -> handleGroupCreate(line, out);
+                case "GROUP_LIST" -> handleGroupList(parts, out);
+                case "GROUP_HISTORY" -> handleGroupHistory(parts, out);
+                case "GROUP_SEND" -> handleGroupSend(line, out);
                 default -> sendLine(out, "-ERR|Lệnh không được hỗ trợ: " + cmd);
             }
         } catch (Exception ex) {
@@ -234,6 +238,27 @@ public class ImapSessionHandler implements Runnable {
         sendLine(out, ok ? "CFG_OK" : "CFG_ERR|Không cập nhật được cấu hình TCP/IP");
     }
 
+    private void handleConfigSignature(String rawLine, PrintWriter out) throws Exception {
+        String[] parts = rawLine.split("\\|", 3);
+        if (parts.length < 3) {
+            sendLine(out, "CFG_ERR|Thiếu tham số chữ ký email");
+            return;
+        }
+        String email = ValidationUtil.normalizeEmail(parts[1]);
+        if (!ValidationUtil.isValidEmailSyntax(email)) {
+            sendLine(out, "CFG_ERR|Địa chỉ email không hợp lệ");
+            return;
+        }
+        String signature = ValidationUtil.decodeSingleLine(parts[2]);
+        boolean ok = userRepo.updateSignature(email, signature);
+        if (ok) {
+            ServerMonitorService.getInstance().recordActivity(email, "IMAP", remoteIp);
+            ServerMonitorService.getInstance().logInfo("IMAP", email,
+                    signature.isBlank() ? "Đã xóa chữ ký email" : "Đã cập nhật chữ ký email");
+        }
+        sendLine(out, ok ? "CFG_OK" : "CFG_ERR|Không cập nhật được chữ ký email");
+    }
+
     private void handleImapInbox(String[] parts, PrintWriter out) throws Exception {
         if (parts.length < 2) {
             sendLine(out, "-ERR|Thiếu địa chỉ email");
@@ -264,6 +289,31 @@ public class ImapSessionHandler implements Runnable {
             sendLine(out, "+OK|" + JsonUtil.toJson(opt.get()));
         } else {
             sendLine(out, "-ERR|Không tìm thấy thư #" + emailId);
+        }
+    }
+
+    private void handleForwardData(String[] parts, PrintWriter out) throws Exception {
+        if (parts.length < 2) {
+            sendLine(out, "FWD_ERR|Thiếu email_id");
+            return;
+        }
+        int emailId;
+        try {
+            emailId = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException ex) {
+            sendLine(out, "FWD_ERR|email_id không hợp lệ");
+            return;
+        }
+        if (emailId <= 0) {
+            sendLine(out, "FWD_ERR|email_id không hợp lệ");
+            return;
+        }
+        Optional<EmailMessage> opt = emailRepo.findByIdWithFullAttachments(emailId);
+        if (opt.isPresent()) {
+            ServerMonitorService.getInstance().logInfo("IMAP", remoteIp, "Tải dữ liệu chuyển tiếp thư #" + emailId);
+            sendLine(out, "RES_FWD|" + JsonUtil.toJson(opt.get()));
+        } else {
+            sendLine(out, "FWD_ERR|Không tìm thấy thư #" + emailId);
         }
     }
 
@@ -337,6 +387,42 @@ public class ImapSessionHandler implements Runnable {
         sendLine(out, "CHAT_OK|" + JsonUtil.toJson(saved));
     }
 
+    private void handleChatMultiSend(String rawLine, PrintWriter out) throws Exception {
+        String[] parts = rawLine.split("\\|", 4);
+        if (parts.length < 4) {
+            sendLine(out, "CHAT_MULTI_ERR|Thiếu tham số gửi tin nhắn nhiều người");
+            return;
+        }
+        String sender = ValidationUtil.normalizeEmail(parts[1]);
+        if (!ValidationUtil.isValidEmailSyntax(sender)) {
+            sendLine(out, "CHAT_MULTI_ERR|Địa chỉ email người gửi không hợp lệ");
+            return;
+        }
+        List<String> parsed = ValidationUtil.parseEmailList(parts[2]);
+        List<String> validReceivers = new ArrayList<>();
+        int invalidCount = 0;
+        for (String candidate : parsed) {
+            if (!ValidationUtil.isValidEmailSyntax(candidate)) {
+                invalidCount++;
+            } else if (!candidate.equals(sender)) {
+                validReceivers.add(candidate);
+            }
+        }
+        String text = ValidationUtil.decodeSingleLine(parts[3]);
+        if (text.isBlank()) {
+            sendLine(out, "CHAT_MULTI_ERR|Nội dung tin nhắn không được để trống");
+            return;
+        }
+        if (validReceivers.isEmpty()) {
+            sendLine(out, "CHAT_MULTI_ERR|Không có địa chỉ người nhận hợp lệ");
+            return;
+        }
+        List<ChatMessage> saved = chatRepo.saveBroadcastMessages(sender, validReceivers, text);
+        ServerMonitorService.getInstance().recordActivity(sender, "IMAP", remoteIp);
+        ServerMonitorService.getInstance().logInfo("IMAP", sender, "Gửi tin nhắn Broadcast tới " + saved.size() + " người");
+        sendLine(out, "CHAT_MULTI_OK|" + saved.size() + "|" + invalidCount + "|" + JsonUtil.toJson(saved));
+    }
+
     private void handleChatHistory(String[] parts, PrintWriter out) throws Exception {
         if (parts.length < 3) {
             sendLine(out, "-ERR|Thiếu tham số lấy lịch sử trò chuyện");
@@ -347,6 +433,133 @@ public class ImapSessionHandler implements Runnable {
         ServerMonitorService.getInstance().recordActivity(email1, "IMAP", remoteIp);
         List<ChatMessage> history = chatRepo.findConversation(email1, email2);
         sendLine(out, "RES_CHAT_HIST|" + JsonUtil.toJson(history));
+    }
+
+    private void handleGroupCreate(String rawLine, PrintWriter out) throws Exception {
+        String[] parts = rawLine.split("\\|", 4);
+        if (parts.length < 4) {
+            sendLine(out, "GROUP_ERR|Thiếu tham số tạo nhóm chat");
+            return;
+        }
+        String creator = ValidationUtil.normalizeEmail(parts[1]);
+        if (!ValidationUtil.isValidEmailSyntax(creator)) {
+            sendLine(out, "GROUP_ERR|Địa chỉ người tạo nhóm không hợp lệ");
+            return;
+        }
+        String groupName = ValidationUtil.decodeSingleLine(parts[3]).trim();
+        if (groupName.isEmpty()) {
+            sendLine(out, "GROUP_ERR|Tên nhóm không được để trống");
+            return;
+        }
+        if (groupName.length() > 120) {
+            sendLine(out, "GROUP_ERR|Tên nhóm tối đa 120 ký tự");
+            return;
+        }
+        List<String> parsedMembers = ValidationUtil.parseEmailList(parts[2]);
+        List<String> validMembers = new ArrayList<>();
+        List<String> invalidMembers = new ArrayList<>();
+        for (String email : parsedMembers) {
+            if (ValidationUtil.isValidEmailSyntax(email)) {
+                validMembers.add(email);
+            } else {
+                invalidMembers.add(email);
+            }
+        }
+        if (!invalidMembers.isEmpty()) {
+            sendLine(out, "GROUP_ERR|Email thành viên không hợp lệ: " + String.join(", ", invalidMembers));
+            return;
+        }
+        ChatGroup created = chatRepo.createGroup(groupName, creator, validMembers);
+        ServerMonitorService.getInstance().recordActivity(creator, "IMAP", remoteIp);
+        ServerMonitorService.getInstance().logInfo("IMAP", creator, "Tạo nhóm chat #" + created.getGroupId() + " (" + created.getGroupName() + ")");
+        sendLine(out, "GROUP_OK|" + JsonUtil.toJson(created));
+    }
+
+    private void handleGroupList(String[] parts, PrintWriter out) throws Exception {
+        if (parts.length < 2) {
+            sendLine(out, "GROUP_ERR|Thiếu email người dùng");
+            return;
+        }
+        String email = ValidationUtil.normalizeEmail(parts[1]);
+        if (!ValidationUtil.isValidEmailSyntax(email)) {
+            sendLine(out, "GROUP_ERR|Địa chỉ email không hợp lệ");
+            return;
+        }
+        ServerMonitorService.getInstance().recordActivity(email, "IMAP", remoteIp);
+        List<ChatGroup> groups = chatRepo.findGroupsByUser(email);
+        sendLine(out, "RES_GROUPS|" + JsonUtil.toJson(groups));
+    }
+
+    private void handleGroupHistory(String[] parts, PrintWriter out) throws Exception {
+        if (parts.length < 3) {
+            sendLine(out, "GROUP_ERR|Thiếu tham số lấy lịch sử nhóm");
+            return;
+        }
+        int groupId;
+        try {
+            groupId = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException ex) {
+            sendLine(out, "GROUP_ERR|group_id không hợp lệ");
+            return;
+        }
+        String userEmail = ValidationUtil.normalizeEmail(parts[2]);
+        if (groupId <= 0 || !ValidationUtil.isValidEmailSyntax(userEmail)) {
+            sendLine(out, "GROUP_ERR|Tham số lịch sử nhóm không hợp lệ");
+            return;
+        }
+        int afterMessageId = 0;
+        if (parts.length >= 4 && !parts[3].trim().isEmpty()) {
+            try {
+                afterMessageId = Math.max(0, Integer.parseInt(parts[3].trim()));
+            } catch (NumberFormatException ex) {
+                sendLine(out, "GROUP_ERR|afterMessageId không hợp lệ");
+                return;
+            }
+        }
+        if (!chatRepo.isGroupMember(groupId, userEmail)) {
+            sendLine(out, "GROUP_ERR|Bạn không phải thành viên của nhóm chat này");
+            return;
+        }
+        ServerMonitorService.getInstance().recordActivity(userEmail, "IMAP", remoteIp);
+        List<ChatMessage> history = chatRepo.findGroupMessages(groupId, afterMessageId);
+        sendLine(out, "RES_GROUP_HIST|" + JsonUtil.toJson(history));
+    }
+
+    private void handleGroupSend(String rawLine, PrintWriter out) throws Exception {
+        String[] parts = rawLine.split("\\|", 4);
+        if (parts.length < 4) {
+            sendLine(out, "GROUP_ERR|Thiếu tham số gửi tin nhắn nhóm");
+            return;
+        }
+        int groupId;
+        try {
+            groupId = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException ex) {
+            sendLine(out, "GROUP_ERR|group_id không hợp lệ");
+            return;
+        }
+        String sender = ValidationUtil.normalizeEmail(parts[2]);
+        if (groupId <= 0 || !ValidationUtil.isValidEmailSyntax(sender)) {
+            sendLine(out, "GROUP_ERR|Tham số gửi tin nhắn nhóm không hợp lệ");
+            return;
+        }
+        String text = ValidationUtil.decodeSingleLine(parts[3]);
+        if (text.isBlank()) {
+            sendLine(out, "GROUP_ERR|Nội dung tin nhắn nhóm không được để trống");
+            return;
+        }
+        if (!chatRepo.isGroupMember(groupId, sender)) {
+            sendLine(out, "GROUP_ERR|Bạn không phải thành viên của nhóm chat này");
+            return;
+        }
+        try {
+            ChatMessage saved = chatRepo.saveGroupMessage(groupId, sender, text);
+            ServerMonitorService.getInstance().recordActivity(sender, "IMAP", remoteIp);
+            ServerMonitorService.getInstance().logInfo("IMAP", sender, "Gửi tin nhắn vào nhóm #" + groupId);
+            sendLine(out, "GROUP_MSG_OK|" + JsonUtil.toJson(saved));
+        } catch (SecurityException ex) {
+            sendLine(out, "GROUP_ERR|" + ex.getMessage());
+        }
     }
 
     private void sendLine(PrintWriter out, String msg) {

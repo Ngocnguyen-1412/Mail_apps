@@ -2,14 +2,16 @@ package com.mailworkspace.util;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * Các hàm tiện ích chuẩn hóa và kiểm tra hợp lệ kế thừa trực tiếp từ FileManager mẫu.
- */
 public final class ValidationUtil {
     public static final int MIN_PASSWORD_LENGTH = 8;
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+    private static final Pattern EMAIL_LIST_DELIMITER = Pattern.compile("[,;\\s]+");
     public static final DateTimeFormatter DISPLAY_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private ValidationUtil() {
@@ -27,6 +29,23 @@ public final class ValidationUtil {
             return false;
         }
         return EMAIL_PATTERN.matcher(email.trim()).matches();
+    }
+
+    public static List<String> parseEmailList(String raw) {
+        List<String> result = new ArrayList<>();
+        if (raw == null || raw.isBlank()) {
+            return result;
+        }
+        Set<String> uniqueEmails = new LinkedHashSet<>();
+        String[] tokens = EMAIL_LIST_DELIMITER.split(raw.trim());
+        for (String token : tokens) {
+            String normalized = normalizeEmail(token);
+            if (!normalized.isEmpty()) {
+                uniqueEmails.add(normalized);
+            }
+        }
+        result.addAll(uniqueEmails);
+        return result;
     }
 
     public static boolean isValidNewPassword(String password) {

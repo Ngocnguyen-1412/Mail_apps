@@ -8,10 +8,6 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 
-/**
- * Quản lý HikariCP Connection Pool kết nối đa luồng tới PostgreSQL.
- * Toàn bộ thông tin kết nối (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD hoặc DB_URL) được đọc từ .env / OS Env.
- */
 public final class DatabaseConfig {
     private static volatile HikariDataSource dataSource;
 
@@ -83,10 +79,12 @@ public final class DatabaseConfig {
                     receive_protocol VARCHAR(10) DEFAULT 'IMAP',
                     tcp_server_host VARCHAR(100) DEFAULT '%s',
                     smtp_server_port INT DEFAULT %d,
+                    email_signature TEXT DEFAULT '',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     last_login TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """.formatted(safeDefaultHost, safeDefaultSmtpPort),
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_signature TEXT DEFAULT ''",
                 """
                 CREATE TABLE IF NOT EXISTS emails (
                     email_id SERIAL PRIMARY KEY,
@@ -125,10 +123,38 @@ public final class DatabaseConfig {
                     sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_groups (
+                    group_id SERIAL PRIMARY KEY,
+                    group_name VARCHAR(120) NOT NULL,
+                    created_by VARCHAR(150) NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_group_members (
+                    group_id INT NOT NULL REFERENCES chat_groups(group_id) ON DELETE CASCADE,
+                    member_email VARCHAR(150) NOT NULL,
+                    joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (group_id, member_email)
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_group_messages (
+                    message_id SERIAL PRIMARY KEY,
+                    group_id INT NOT NULL REFERENCES chat_groups(group_id) ON DELETE CASCADE,
+                    sender_email VARCHAR(150) NOT NULL,
+                    message_text TEXT NOT NULL,
+                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """,
                 "CREATE INDEX IF NOT EXISTS idx_emails_recipient ON emails(recipient_email, is_deleted_by_recipient, sent_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(sender_email, is_deleted_by_sender, sent_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_attachments_email ON attachments(email_id)",
-                "CREATE INDEX IF NOT EXISTS idx_chat_participants ON chat_messages(sender_email, receiver_email, sent_at ASC)"
+                "CREATE INDEX IF NOT EXISTS idx_chat_participants ON chat_messages(sender_email, receiver_email, sent_at ASC)",
+                "CREATE INDEX IF NOT EXISTS idx_chat_groups_creator ON chat_groups(created_by)",
+                "CREATE INDEX IF NOT EXISTS idx_chat_group_members_email ON chat_group_members(member_email, group_id)",
+                "CREATE INDEX IF NOT EXISTS idx_chat_group_messages_group ON chat_group_messages(group_id, sent_at ASC, message_id ASC)"
         };
 
         try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {

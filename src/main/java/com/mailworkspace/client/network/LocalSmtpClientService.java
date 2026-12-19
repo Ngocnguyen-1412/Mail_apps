@@ -8,7 +8,10 @@ import java.io.PrintWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
 
 import com.mailworkspace.config.ServerProperties;
 import com.mailworkspace.model.EmailAttachment;
@@ -16,10 +19,6 @@ import com.mailworkspace.model.EmailMessage;
 import com.mailworkspace.util.JsonUtil;
 import com.mailworkspace.util.ValidationUtil;
 
-/**
- * Phương thức 1: Gửi thư nội bộ qua TCP Socket tới Local/LAN SMTP Server (mặc định 127.0.0.1:2525)
- * để Server lưu toàn vẹn thư + tệp đính kèm Base64 vào PostgreSQL.
- */
 public class LocalSmtpClientService {
     private String serverHost;
     private int smtpPort;
@@ -40,6 +39,15 @@ public class LocalSmtpClientService {
     }
 
     public boolean sendMailViaLocalTcp(EmailMessage msg, File attachmentFile) {
+        List<File> files = (attachmentFile == null) ? Collections.emptyList() : Collections.singletonList(attachmentFile);
+        return sendMailViaLocalTcp(msg, files);
+    }
+
+    public boolean sendMailViaLocalTcp(EmailMessage msg, List<File> attachmentFiles) {
+        if (msg == null) {
+            lastStatusMessage = "Dữ liệu thư rỗng!";
+            return false;
+        }
         String sender = ValidationUtil.normalizeEmail(msg.getSenderEmail());
         String recipient = ValidationUtil.normalizeEmail(msg.getRecipientEmail());
 
@@ -54,11 +62,21 @@ public class LocalSmtpClientService {
             if (msg.getSendMethod().isBlank()) {
                 msg.setSendMethod("LOCAL_TCP");
             }
-            if (attachmentFile != null && attachmentFile.exists() && attachmentFile.isFile()) {
-                EmailAttachment att = EmailAttachment.fromFile(attachmentFile);
-                msg.setAttachments(Collections.singletonList(att));
-                msg.setHasAttachment(true);
-                msg.setAttachmentSummary(att.getFileName());
+            if (attachmentFiles != null && !attachmentFiles.isEmpty()) {
+                List<EmailAttachment> encodedAttachments = new ArrayList<>();
+                for (File f : attachmentFiles) {
+                    if (f != null && f.exists() && f.isFile()) {
+                        encodedAttachments.add(EmailAttachment.fromFile(f));
+                    }
+                }
+                if (!encodedAttachments.isEmpty()) {
+                    msg.setAttachments(encodedAttachments);
+                    msg.setHasAttachment(true);
+                    msg.setAttachmentSummary(encodedAttachments.stream()
+                            .map(EmailAttachment::getFileName)
+                            .filter(n -> n != null && !n.isBlank())
+                            .collect(Collectors.joining(", ")));
+                }
             }
 
             try (Socket socket = new Socket()) {

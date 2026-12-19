@@ -1,13 +1,5 @@
 package com.mailworkspace.client.network;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.mailworkspace.config.ServerProperties;
-import com.mailworkspace.model.EmailAttachment;
-import com.mailworkspace.model.EmailMessage;
-import com.mailworkspace.model.UserAccount;
-import com.mailworkspace.util.JsonUtil;
-import com.mailworkspace.util.ValidationUtil;
-
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -20,10 +12,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Dịch vụ mạng máy khách giao tiếp với IMAP & Workspace Server (1143) và POP3 Server (1110).
- * Đảm nhận: Auth (Login/Register/Passwd), Settings (Gmail/TCP), Đồng bộ Inbox/Sent, Đọc chi tiết, Đánh dấu đã đọc, Xóa mềm, Tải tệp đính kèm.
- */
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.mailworkspace.config.ServerProperties;
+import com.mailworkspace.model.EmailAttachment;
+import com.mailworkspace.model.EmailMessage;
+import com.mailworkspace.model.UserAccount;
+import com.mailworkspace.util.JsonUtil;
+import com.mailworkspace.util.ValidationUtil;
+
 public class MailSyncClientService {
     private String serverHost;
     private int imapPort;
@@ -133,10 +129,23 @@ public class MailSyncClientService {
         }
     }
 
-    /**
-     * Đồng bộ hộp thư theo chuẩn IMAP (cổng 1143).
-     * @param folder "INBOX" hoặc "SENT"
-     */
+    public boolean updateSignature(String email, String signature) {
+        lastErrorMessage = "";
+        try {
+            String encoded = ValidationUtil.encodeSingleLine(signature);
+            String cmd = "CFG_SIGNATURE|" + ValidationUtil.normalizeEmail(email) + "|" + encoded;
+            String resp = sendImapCmd(cmd);
+            if ("CFG_OK".equals(resp)) {
+                return true;
+            }
+            lastErrorMessage = (resp != null && resp.contains("|")) ? resp.substring(resp.indexOf('|') + 1) : String.valueOf(resp);
+            return false;
+        } catch (Exception ex) {
+            lastErrorMessage = ex.getMessage();
+            return false;
+        }
+    }
+
     public List<EmailMessage> fetchMailboxImap(String folder, String email, String keyword) {
         lastErrorMessage = "";
         try {
@@ -155,9 +164,6 @@ public class MailSyncClientService {
         return new ArrayList<>();
     }
 
-    /**
-     * Đồng bộ hộp thư đến theo giao thức POP3 thật (cổng 1110: USER -> PASS -> STAT -> LIST -> RETR -> QUIT).
-     */
     public List<EmailMessage> fetchInboxPop3(String email, String plainPassword) {
         lastErrorMessage = "";
         List<EmailMessage> results = new ArrayList<>();
@@ -230,15 +236,30 @@ public class MailSyncClientService {
         return results;
     }
 
-    /**
-     * Lấy chi tiết đầy đủ bức thư kèm metadata danh sách tệp đính kèm (lệnh RETR).
-     */
     public EmailMessage fetchEmailDetails(int emailId) {
         try {
             String resp = sendImapCmd("RETR " + emailId);
             if (resp != null && resp.startsWith("+OK|")) {
                 return JsonUtil.fromJson(resp.substring(4), EmailMessage.class);
             }
+        } catch (Exception ex) {
+            lastErrorMessage = ex.getMessage();
+        }
+        return null;
+    }
+
+    public EmailMessage fetchEmailForForward(int emailId) {
+        lastErrorMessage = "";
+        if (emailId <= 0) {
+            lastErrorMessage = "email_id không hợp lệ";
+            return null;
+        }
+        try {
+            String resp = sendImapCmd("MAIL_FWD_DATA|" + emailId);
+            if (resp != null && resp.startsWith("RES_FWD|")) {
+                return JsonUtil.fromJson(resp.substring("RES_FWD|".length()), EmailMessage.class);
+            }
+            lastErrorMessage = (resp != null && resp.contains("|")) ? resp.substring(resp.indexOf('|') + 1) : "Không tải được dữ liệu chuyển tiếp";
         } catch (Exception ex) {
             lastErrorMessage = ex.getMessage();
         }

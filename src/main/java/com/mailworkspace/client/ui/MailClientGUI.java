@@ -28,6 +28,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import javax.swing.BorderFactory;
@@ -72,6 +73,7 @@ import com.mailworkspace.client.network.GmailSmtpRelayService;
 import com.mailworkspace.client.network.LocalSmtpClientService;
 import com.mailworkspace.client.network.MailSyncClientService;
 import com.mailworkspace.config.ServerProperties;
+import com.mailworkspace.model.ChatGroup;
 import com.mailworkspace.model.ChatMessage;
 import com.mailworkspace.model.EmailAttachment;
 import com.mailworkspace.model.EmailMessage;
@@ -80,7 +82,6 @@ import com.mailworkspace.util.ValidationUtil;
 
 public class MailClientGUI extends JFrame {
 
-    // Theme
     public static final int WINDOW_WIDTH = 1340;
     public static final int WINDOW_HEIGHT = 840;
 
@@ -121,7 +122,6 @@ public class MailClientGUI extends JFrame {
     private static final String CARD_CHAT = "CHAT";
     private static final String CARD_SETTINGS = "SETTINGS";
 
-    // State
     private UserAccount currentUser;
     private String sessionPlainPassword;
     private final MailSyncClientService mailSyncService;
@@ -134,6 +134,9 @@ public class MailClientGUI extends JFrame {
     private volatile boolean chatPollInFlight = false;
     private String lastRenderedChatPeer = null;
     private int lastRenderedChatMsgId = 0;
+    private int lastRenderedGroupId = 0;
+    private int lastRenderedGroupMsgId = 0;
+    private boolean updatingChatSelection = false;
     private String lastSyncSignature = "";
 
     private boolean viewingInbox = true;
@@ -146,16 +149,19 @@ public class MailClientGUI extends JFrame {
     private String savedGmailAddress = "";
     private String savedGmailAppPass = "";
     private boolean gmailVerified = false;
+    private String savedEmailSignature = "";
 
     private List<EmailMessage> inboxEmails = new ArrayList<>();
     private List<EmailMessage> sentEmails = new ArrayList<>();
     private final List<EmailMessage> displayedMailboxEmails = new ArrayList<>();
     private final Map<String, List<ChatMessage>> chatThreadsMap = new LinkedHashMap<>();
+    private final List<ChatGroup> chatGroupsList = new ArrayList<>();
+    private final Map<Integer, List<ChatMessage>> groupMessagesMap = new LinkedHashMap<>();
     private String selectedChatPeer = null;
+    private ChatGroup selectedChatGroup = null;
     private EmailMessage activeSelectedEmailDetail = null;
-    private File selectedComposeAttachmentFile = null;
+    private final List<File> selectedComposeAttachmentFiles = new ArrayList<>();
 
-    // UI
     private CardLayout workspaceCardLayout;
     private JPanel workspaceContainer;
 
@@ -167,10 +173,10 @@ public class MailClientGUI extends JFrame {
     private JLabel lblSidebarProtocolBadge;
     private JLabel lblSidebarGmailBadge;
 
-    // Mailbox (POP3 / IMAP)
     private JLabel lblMailboxTitle;
     private JTextField txtSearchMail;
     private JButton btnReplyMail;
+    private JButton btnForwardMail;
     private DefaultTableModel modelMailTable;
     private JTable tblMail;
     private AvatarBadge readerAvatarBadge;
@@ -180,28 +186,29 @@ public class MailClientGUI extends JFrame {
     private JTextArea txtReaderBody;
     private JPanel pnlReaderAttachment;
 
-    // Compose & SendMail
     private JComboBox<String> cbComposeChannel;
     private JLabel lblComposeFrom;
     private JTextField txtComposeTo;
     private JTextField txtComposeSubject;
     private JTextField txtComposeAttachment;
     private JTextArea txtComposeBody;
+    private JCheckBox chkIncludeSignature;
     private JButton btnSendMail;
 
-    // Chat
     private DefaultListModel<String> modelChatContacts;
     private JList<String> listChatContacts;
+    private DefaultListModel<ChatGroup> modelChatGroups;
+    private JList<ChatGroup> listChatGroups;
     private CardLayout chatRightCardLayout;
     private JPanel chatRightContainer;
     private AvatarBadge chatHeaderAvatar;
     private JLabel lblChatPeerHeader;
+    private JLabel lblChatPeerSub;
     private JPanel pnlChatMessagesList;
     private JScrollPane scrollChatMessages;
     private JTextField txtChatInput;
     private JButton btnChatSend;
 
-    // Settings
     private JTextField txtSettingGmailUser;
     private JPasswordField txtSettingGmailPass;
     private JLabel lblGmailVerifyStatus;
@@ -210,6 +217,9 @@ public class MailClientGUI extends JFrame {
     private JTextField txtSettingServerHost;
     private JTextField txtSettingSmtpPort;
     private JPasswordField txtSettingNewAccountPass;
+    private JTextArea txtSettingSignature;
+    private JButton btnSaveSignature;
+    private JButton btnClearSignature;
 
     public MailClientGUI(MailSyncClientService mailSyncService, UserAccount loggedInUser, String plainPassword) {
         this.mailSyncService = mailSyncService;
@@ -249,7 +259,6 @@ public class MailClientGUI extends JFrame {
         startAutoSyncTimer();
     }
 
-    // UI Helpers
     public static void applyQualityHints(Graphics2D g2) {
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
@@ -537,7 +546,6 @@ public class MailClientGUI extends JFrame {
         }
     }
 
-    // Layout
     private void initLayout() {
         JPanel root = new JPanel(new BorderLayout(0, 0));
         root.setBackground(COL_BG_APP);
@@ -559,7 +567,6 @@ public class MailClientGUI extends JFrame {
         switchNavigation(0);
     }
 
-    // Sidebar
     private JPanel buildSidebar() {
         JPanel sidebar = new JPanel(new BorderLayout(0, 0));
         sidebar.setBackground(COL_SIDEBAR);
@@ -700,6 +707,7 @@ public class MailClientGUI extends JFrame {
             syncMailboxData(false);
         } else if (index == 2) {
             refreshComposeChannelOptions();
+            ensureSignatureInsertedForNewCompose();
             workspaceCardLayout.show(workspaceContainer, CARD_COMPOSE);
             txtComposeTo.requestFocusInWindow();
         } else if (index == 3) {
@@ -725,7 +733,6 @@ public class MailClientGUI extends JFrame {
         }
     }
 
-    // Mailbox (POP3 / IMAP)
     private JPanel buildMailboxView() {
         JPanel container = new JPanel(new BorderLayout(0, 12));
         container.setOpaque(false);
@@ -783,6 +790,9 @@ public class MailClientGUI extends JFrame {
         btnReplyMail = createFlatButton("Trả lời", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 14);
         btnReplyMail.addActionListener(e -> replyToSelectedEmail());
 
+        btnForwardMail = createFlatButton("Chuyển tiếp", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 14);
+        btnForwardMail.addActionListener(e -> forwardSelectedEmail());
+
         JButton btnAttachment = createFlatButton("Đính kèm", COL_SECONDARY_BG, COL_SUCCESS, COL_NAV_ACTIVE_BG, true, 14);
         btnAttachment.addActionListener(e -> openOrSaveSelectedAttachment());
 
@@ -791,6 +801,7 @@ public class MailClientGUI extends JFrame {
 
         actionsBar.add(btnSync);
         actionsBar.add(btnReplyMail);
+        actionsBar.add(btnForwardMail);
         actionsBar.add(btnAttachment);
         actionsBar.add(btnDelete);
         topBar.add(actionsBar, BorderLayout.EAST);
@@ -992,8 +1003,13 @@ public class MailClientGUI extends JFrame {
                     if (needLoadAttachment) {
                         fullDetail = mailSyncService.fetchEmailDetails(targetEmailId);
                         if (fullDetail != null && !fullDetail.getAttachments().isEmpty()) {
-                            EmailAttachment meta = fullDetail.getAttachments().get(0);
-                            return ensureAttachmentCachedLocally(meta);
+                            for (EmailAttachment meta : fullDetail.getAttachments()) {
+                                String lower = meta.getFileName().toLowerCase(Locale.ROOT);
+                                if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif")) {
+                                    return ensureAttachmentCachedLocally(meta);
+                                }
+                            }
+                            return ensureAttachmentCachedLocally(fullDetail.getAttachments().get(0));
                         }
                     }
                     return null;
@@ -1050,7 +1066,6 @@ public class MailClientGUI extends JFrame {
         pnlReaderAttachment.repaint();
     }
 
-    // Compose & SendMail
     private JPanel buildComposeView() {
         RoundedPanel card = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
 
@@ -1085,6 +1100,7 @@ public class MailClientGUI extends JFrame {
         lblComposeFrom.setForeground(COL_PRIMARY);
 
         txtComposeTo = new JTextField("");
+        txtComposeTo.setToolTipText("Có thể nhập nhiều địa chỉ email, cách nhau bởi dấu phẩy (,), chấm phẩy (;) hoặc khoảng trắng");
         txtComposeSubject = new JTextField("");
         txtComposeAttachment = new JTextField("");
         txtComposeAttachment.setEditable(false);
@@ -1096,17 +1112,27 @@ public class MailClientGUI extends JFrame {
         btnPickFile.addActionListener(e -> {
             JFileChooser chooser = new JFileChooser();
             chooser.setDialogTitle("Chọn tệp đính kèm");
+            chooser.setMultiSelectionEnabled(true);
             if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
-                File f = chooser.getSelectedFile();
-                selectedComposeAttachmentFile = f;
-                txtComposeAttachment.setText(f.getName() + " (" + f.length() + " bytes - " + f.getAbsolutePath() + ")");
+                File[] chosen = chooser.getSelectedFiles();
+                if (chosen == null || chosen.length == 0) {
+                    File single = chooser.getSelectedFile();
+                    if (single != null) {
+                        addComposeAttachmentFile(single);
+                    }
+                } else {
+                    for (File f : chosen) {
+                        addComposeAttachmentFile(f);
+                    }
+                }
+                updateComposeAttachmentField();
             }
         });
 
         JButton btnClearFile = createFlatButton("Bỏ tệp", COL_SECONDARY_BG, COL_DANGER, new Color(254, 226, 226), false, 12);
         btnClearFile.addActionListener(e -> {
-            selectedComposeAttachmentFile = null;
-            txtComposeAttachment.setText("");
+            selectedComposeAttachmentFiles.clear();
+            updateComposeAttachmentField();
         });
 
         JButton btnOpenSettingQuick = createFlatButton("Cài đặt Gmail thật", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 12);
@@ -1114,7 +1140,7 @@ public class MailClientGUI extends JFrame {
 
         addComposeRow(formGrid, gbc, 0, "Phương thức gửi:", cbComposeChannel, btnOpenSettingQuick);
         addComposeRow(formGrid, gbc, 1, "Từ (From):", lblComposeFrom, null);
-        addComposeRow(formGrid, gbc, 2, "Đến (Email nhận):", txtComposeTo, null);
+        addComposeRow(formGrid, gbc, 2, "Người nhận:", txtComposeTo, null);
         addComposeRow(formGrid, gbc, 3, "Chủ đề (Subject):", txtComposeSubject, null);
 
         JPanel fileActionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
@@ -1137,30 +1163,128 @@ public class MailClientGUI extends JFrame {
 
         card.add(bodyWrap, BorderLayout.CENTER);
 
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        JPanel footer = new JPanel(new BorderLayout(10, 0));
         footer.setBackground(COL_SURFACE_SUBTLE);
         footer.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, COL_BORDER),
                 new EmptyBorder(14, 26, 14, 26)
         ));
 
-        JButton btnResetCompose = createFlatButton("Xóa trắng", COL_SECONDARY_BG, COL_SECONDARY_FG, COL_SECONDARY_HOVER, false, 16);
-        btnResetCompose.addActionListener(e -> {
-            txtComposeTo.setText("");
-            txtComposeSubject.setText("");
-            selectedComposeAttachmentFile = null;
-            txtComposeAttachment.setText("");
-            txtComposeBody.setText("");
+        chkIncludeSignature = new JCheckBox("Tự động chèn chữ ký email khi gửi", true);
+        chkIncludeSignature.setOpaque(false);
+        chkIncludeSignature.setFont(FONT_UI);
+        chkIncludeSignature.setForeground(COL_TEXT_MAIN);
+        chkIncludeSignature.addActionListener(e -> {
+            String updated = applySignaturePolicy(txtComposeBody.getText(), savedEmailSignature, chkIncludeSignature.isSelected());
+            txtComposeBody.setText(updated);
+            txtComposeBody.setCaretPosition(0);
         });
+
+        JPanel footerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        footerRight.setOpaque(false);
+
+        JButton btnResetCompose = createFlatButton("Xóa trắng", COL_SECONDARY_BG, COL_SECONDARY_FG, COL_SECONDARY_HOVER, false, 16);
+        btnResetCompose.addActionListener(e -> resetComposeForm(true));
 
         btnSendMail = createFlatButton("Gửi thư ngay (SMTP)", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 20);
         btnSendMail.addActionListener(e -> executeSendMailFromCompose());
 
-        footer.add(btnResetCompose);
-        footer.add(btnSendMail);
+        footerRight.add(btnResetCompose);
+        footerRight.add(btnSendMail);
+        footer.add(chkIncludeSignature, BorderLayout.WEST);
+        footer.add(footerRight, BorderLayout.EAST);
         card.add(footer, BorderLayout.SOUTH);
 
         return card;
+    }
+
+    private void addComposeAttachmentFile(File file) {
+        if (file == null || !file.exists() || !file.isFile()) {
+            return;
+        }
+        String candidatePath = file.getAbsolutePath();
+        for (File existing : selectedComposeAttachmentFiles) {
+            if (existing.getAbsolutePath().equalsIgnoreCase(candidatePath)) {
+                return;
+            }
+        }
+        selectedComposeAttachmentFiles.add(file);
+    }
+
+    private void updateComposeAttachmentField() {
+        if (txtComposeAttachment == null) {
+            return;
+        }
+        if (selectedComposeAttachmentFiles.isEmpty()) {
+            txtComposeAttachment.setText("");
+            txtComposeAttachment.setToolTipText(null);
+            return;
+        }
+        if (selectedComposeAttachmentFiles.size() == 1) {
+            File f = selectedComposeAttachmentFiles.get(0);
+            txtComposeAttachment.setText(f.getName() + " (" + f.length() + " bytes - " + f.getAbsolutePath() + ")");
+            txtComposeAttachment.setToolTipText(f.getAbsolutePath());
+            return;
+        }
+        long totalBytes = 0L;
+        List<String> names = new ArrayList<>();
+        for (File f : selectedComposeAttachmentFiles) {
+            names.add(f.getName());
+            totalBytes += f.length();
+        }
+        String summary = selectedComposeAttachmentFiles.size() + " tệp: " + String.join(", ", names) + " (" + totalBytes + " bytes)";
+        txtComposeAttachment.setText(summary);
+        txtComposeAttachment.setToolTipText(summary);
+    }
+
+    private void resetComposeForm(boolean includeSignatureIfEnabled) {
+        txtComposeTo.setText("");
+        txtComposeSubject.setText("");
+        selectedComposeAttachmentFiles.clear();
+        updateComposeAttachmentField();
+        if (includeSignatureIfEnabled && chkIncludeSignature != null && chkIncludeSignature.isSelected() && !savedEmailSignature.isBlank()) {
+            txtComposeBody.setText("\n\n--\n" + savedEmailSignature.trim());
+            txtComposeBody.setCaretPosition(0);
+        } else {
+            txtComposeBody.setText("");
+        }
+    }
+
+    private void ensureSignatureInsertedForNewCompose() {
+        if (txtComposeBody == null || chkIncludeSignature == null) {
+            return;
+        }
+        if (txtComposeBody.getText().isBlank() && chkIncludeSignature.isSelected() && !savedEmailSignature.isBlank()) {
+            txtComposeBody.setText("\n\n--\n" + savedEmailSignature.trim());
+            txtComposeBody.setCaretPosition(0);
+        }
+    }
+
+    public static String applySignaturePolicy(String body, String signature, boolean includeSignature) {
+        String safeBody = body == null ? "" : body;
+        String cleanSig = signature == null ? "" : signature.trim();
+        if (cleanSig.isEmpty()) {
+            return safeBody;
+        }
+        String normalizedBody = safeBody.replace("\r\n", "\n").replace("\r", "\n");
+        String normalizedSig = cleanSig.replace("\r\n", "\n").replace("\r", "\n");
+        String sigBlock = "--\n" + normalizedSig;
+
+        if (!includeSignature) {
+            String removed = normalizedBody
+                    .replace("\n\n" + sigBlock + "\n\n", "\n\n")
+                    .replace("\n\n" + sigBlock, "")
+                    .replace(sigBlock + "\n\n", "")
+                    .replace(sigBlock, "");
+            return removed.stripTrailing();
+        }
+        if (normalizedBody.contains(sigBlock)) {
+            return normalizedBody;
+        }
+        if (normalizedBody.isBlank()) {
+            return "\n\n" + sigBlock;
+        }
+        return normalizedBody.stripTrailing() + "\n\n" + sigBlock;
     }
 
     private void addComposeRow(JPanel grid, GridBagConstraints gbc, int row, String label, Component field, Component rightAction) {
@@ -1210,21 +1334,51 @@ public class MailClientGUI extends JFrame {
     }
 
     private void executeSendMailFromCompose() {
-        final String toEmail = ValidationUtil.normalizeEmail(txtComposeTo.getText());
-        String rawSub = txtComposeSubject.getText().trim();
-        final String subject = rawSub.isEmpty() ? "(Không có chủ đề)" : rawSub;
-        final String body = txtComposeBody.getText().trim();
-        final File attachmentFile = selectedComposeAttachmentFile;
-
-        if (!ValidationUtil.isValidEmailSyntax(toEmail)) {
+        List<String> parsedRecipients = ValidationUtil.parseEmailList(txtComposeTo.getText());
+        if (parsedRecipients.isEmpty()) {
             JOptionPane.showMessageDialog(this,
-                    "Vui lòng nhập đúng định dạng địa chỉ Email người nhận (ví dụ: user@gmail.com)!",
+                    "Vui lòng nhập ít nhất 1 địa chỉ Email người nhận (cách nhau bởi dấu phẩy, chấm phẩy hoặc khoảng trắng)!",
+                    "Thiếu người nhận", JOptionPane.WARNING_MESSAGE);
+            txtComposeTo.requestFocusInWindow();
+            return;
+        }
+
+        List<String> validRecipients = new ArrayList<>();
+        List<String> invalidRecipients = new ArrayList<>();
+        for (String addr : parsedRecipients) {
+            if (ValidationUtil.isValidEmailSyntax(addr)) {
+                validRecipients.add(addr);
+            } else {
+                invalidRecipients.add(addr);
+            }
+        }
+
+        if (validRecipients.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Không có địa chỉ Email nào hợp lệ:\n" + String.join(", ", invalidRecipients),
                     "Email không hợp lệ", JOptionPane.WARNING_MESSAGE);
             txtComposeTo.requestFocusInWindow();
             return;
         }
 
-        if (body.isEmpty() && attachmentFile == null) {
+        if (!invalidRecipients.isEmpty()) {
+            int proceed = JOptionPane.showConfirmDialog(this,
+                    "Phát hiện địa chỉ Email không hợp lệ:\n" + String.join(", ", invalidRecipients)
+                            + "\n\nTiếp tục gửi tới " + validRecipients.size() + " địa chỉ hợp lệ?",
+                    "Cảnh báo người nhận không hợp lệ", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (proceed != JOptionPane.YES_OPTION) {
+                txtComposeTo.requestFocusInWindow();
+                return;
+            }
+        }
+
+        String rawSub = txtComposeSubject.getText().trim();
+        final String subject = rawSub.isEmpty() ? "(Không có chủ đề)" : rawSub;
+        final boolean includeSig = chkIncludeSignature != null && chkIncludeSignature.isSelected();
+        final String body = applySignaturePolicy(txtComposeBody.getText(), savedEmailSignature, includeSig).trim();
+        final List<File> attachmentFiles = new ArrayList<>(selectedComposeAttachmentFiles);
+
+        if (body.isEmpty() && attachmentFiles.isEmpty()) {
             JOptionPane.showMessageDialog(this,
                     "Vui lòng nhập nội dung thư hoặc chọn tệp đính kèm!",
                     "Thiếu nội dung", JOptionPane.WARNING_MESSAGE);
@@ -1245,87 +1399,146 @@ public class MailClientGUI extends JFrame {
         }
 
         btnSendMail.setEnabled(false);
-        btnSendMail.setText("Đang gửi...");
+        btnSendMail.setText("Đang gửi (" + validRecipients.size() + " người)...");
 
         new Thread(() -> {
-            EmailMessage msg = new EmailMessage();
-            msg.setSenderEmail(currentUser.getEmail());
-            msg.setRecipientEmail(toEmail);
-            msg.setSubject(subject);
-            msg.setBody(body);
+            List<String> sentOk = new ArrayList<>();
+            List<String> failedEmails = new ArrayList<>();
+            List<String> failedDetails = new ArrayList<>();
+            List<String> backupWarnings = new ArrayList<>();
 
-            final boolean ok;
-            final String statusMsg;
+            for (String invalid : invalidRecipients) {
+                failedDetails.add(invalid + " (sai định dạng email)");
+            }
+
             if (channelIdx == 1) {
-                msg.setSendMethod("GMAIL_TLS_587");
                 currentUser.setRealGmailAddress(savedGmailAddress);
                 currentUser.setGmailAppPassword(savedGmailAppPass);
                 currentUser.setGmailLinked(gmailVerified);
-                ok = gmailRelayService.sendRealGmail(currentUser, msg, attachmentFile);
-                statusMsg = gmailRelayService.getLastStatusMessage();
-                if (ok) {
-                    // Đồng bộ bản sao vào PostgreSQL (Thư đã gửi) qua Local SMTP 2525
-                    localSmtpService.sendMailViaLocalTcp(msg, attachmentFile);
-                }
-            } else {
-                msg.setSendMethod("LOCAL_TCP");
-                ok = localSmtpService.sendMailViaLocalTcp(msg, attachmentFile);
-                statusMsg = localSmtpService.getLastStatusMessage();
             }
+
+            for (String toEmail : validRecipients) {
+                EmailMessage msg = new EmailMessage();
+                msg.setSenderEmail(currentUser.getEmail());
+                msg.setRecipientEmail(toEmail);
+                msg.setSubject(subject);
+                msg.setBody(body);
+
+                boolean ok;
+                String statusMsg;
+                if (channelIdx == 1) {
+                    msg.setSendMethod("GMAIL_TLS_587");
+                    ok = gmailRelayService.sendRealGmail(currentUser, msg, attachmentFiles);
+                    statusMsg = gmailRelayService.getLastStatusMessage();
+                    if (ok) {
+                        EmailMessage copy = new EmailMessage();
+                        copy.setSenderEmail(currentUser.getEmail());
+                        copy.setRecipientEmail(toEmail);
+                        copy.setSubject(subject);
+                        copy.setBody(body);
+                        copy.setSendMethod("GMAIL_TLS_587");
+                        boolean savedLocal = localSmtpService.sendMailViaLocalTcp(copy, attachmentFiles);
+                        if (!savedLocal) {
+                            backupWarnings.add(toEmail + ": chưa lưu được bản sao vào Thư đã gửi");
+                        }
+                    }
+                } else {
+                    msg.setSendMethod("LOCAL_TCP");
+                    ok = localSmtpService.sendMailViaLocalTcp(msg, attachmentFiles);
+                    statusMsg = localSmtpService.getLastStatusMessage();
+                }
+
+                if (ok) {
+                    sentOk.add(toEmail);
+                } else {
+                    failedEmails.add(toEmail);
+                    failedDetails.add(toEmail + ": " + statusMsg);
+                }
+            }
+
+            final int successCount = sentOk.size();
+            final int totalFailCount = failedEmails.size() + invalidRecipients.size();
 
             SwingUtilities.invokeLater(() -> {
                 btnSendMail.setEnabled(true);
                 btnSendMail.setText("Gửi thư ngay (SMTP)");
                 syncMailboxData(false);
 
-                if (ok) {
-                    txtComposeTo.setText("");
-                    txtComposeSubject.setText("");
-                    txtComposeAttachment.setText("");
-                    txtComposeBody.setText("");
-                    selectedComposeAttachmentFile = null;
-                    JOptionPane.showMessageDialog(this,
-                            "Đã gửi thư tới " + toEmail + " thành công!");
+                if (totalFailCount == 0) {
+                    resetComposeForm(true);
+                    StringBuilder info = new StringBuilder();
+                    info.append("Gửi thư hoàn tất: ").append(successCount).append(" thành công, 0 thất bại.");
+                    if (!backupWarnings.isEmpty()) {
+                        info.append("\n\nLưu ý đồng bộ bản sao Local:\n- ").append(String.join("\n- ", backupWarnings));
+                    }
+                    JOptionPane.showMessageDialog(this, info.toString(), "Gửi thư thành công", JOptionPane.INFORMATION_MESSAGE);
                     viewingInbox = false;
                     switchNavigation(1);
                 } else {
-                    JOptionPane.showMessageDialog(this,
-                            "Gửi thư thất bại");
+                    if (!failedEmails.isEmpty()) {
+                        txtComposeTo.setText(String.join(", ", failedEmails));
+                    }
+                    StringBuilder summary = new StringBuilder();
+                    summary.append("Gửi thư hoàn tất: ").append(successCount).append(" thành công, ")
+                            .append(totalFailCount).append(" thất bại.");
+                    if (!failedDetails.isEmpty()) {
+                        summary.append("\n\nChi tiết lỗi:\n- ").append(String.join("\n- ", failedDetails));
+                    }
+                    if (!backupWarnings.isEmpty()) {
+                        summary.append("\n\nLưu ý bản sao Local:\n- ").append(String.join("\n- ", backupWarnings));
+                    }
+                    JOptionPane.showMessageDialog(this, summary.toString(),
+                            successCount > 0 ? "Gửi thành công một phần" : "Gửi thư thất bại",
+                            successCount > 0 ? JOptionPane.WARNING_MESSAGE : JOptionPane.ERROR_MESSAGE);
                 }
             });
         }).start();
     }
 
-    // Chat
     private JPanel buildChatView() {
         JPanel chatOuter = new JPanel(new BorderLayout(0, 0));
         chatOuter.setOpaque(false);
 
         JSplitPane chatSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT);
-        chatSplit.setResizeWeight(0.28);
+        chatSplit.setResizeWeight(0.30);
         styleSplitPaneSmooth(chatSplit);
 
-        RoundedPanel leftContactsCard = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
-        leftContactsCard.setPreferredSize(new Dimension(285, 100));
+        JPanel leftColumn = new JPanel(new BorderLayout(0, 0));
+        leftColumn.setOpaque(false);
+        leftColumn.setPreferredSize(new Dimension(310, 100));
 
+        JSplitPane leftVerticalSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
+        leftVerticalSplit.setResizeWeight(0.56);
+        styleSplitPaneSmooth(leftVerticalSplit);
+
+        RoundedPanel contactsCard = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
         JPanel leftHeader = new JPanel(new BorderLayout(6, 0));
         leftHeader.setBackground(COL_SURFACE_SUBTLE);
         leftHeader.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, COL_BORDER),
-                new EmptyBorder(14, 16, 14, 16)
+                new EmptyBorder(12, 14, 12, 14)
         ));
 
         JLabel lblContactTitle = new JLabel("Đã liên lạc");
         lblContactTitle.setFont(FONT_SECTION);
         lblContactTitle.setForeground(COL_TEXT_MAIN);
 
-        JButton btnAddChatSmall = createFlatButton("+ Mới", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 14);
-        btnAddChatSmall.setMargin(new Insets(4, 12, 4, 12));
+        JPanel contactActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        contactActions.setOpaque(false);
+
+        JButton btnBroadcastSmall = createFlatButton("Gửi nhiều", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 12);
+        btnBroadcastSmall.setMargin(new Insets(4, 9, 4, 9));
+        btnBroadcastSmall.addActionListener(e -> promptBroadcastChatMessage());
+
+        JButton btnAddChatSmall = createFlatButton("+ Mới", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 12);
+        btnAddChatSmall.setMargin(new Insets(4, 10, 4, 10));
         btnAddChatSmall.addActionListener(e -> promptStartNewChatConversation());
 
+        contactActions.add(btnBroadcastSmall);
+        contactActions.add(btnAddChatSmall);
         leftHeader.add(lblContactTitle, BorderLayout.WEST);
-        leftHeader.add(btnAddChatSmall, BorderLayout.EAST);
-        leftContactsCard.add(leftHeader, BorderLayout.NORTH);
+        leftHeader.add(contactActions, BorderLayout.EAST);
+        contactsCard.add(leftHeader, BorderLayout.NORTH);
 
         modelChatContacts = new DefaultListModel<>();
         listChatContacts = new JList<>(modelChatContacts);
@@ -1358,7 +1571,7 @@ public class MailClientGUI extends JFrame {
                 lblEmail.setFont(FONT_UI_BOLD);
                 lblEmail.setForeground(isSelected ? COL_NAV_ACTIVE_FG : COL_TEXT_MAIN);
 
-                JLabel lblSub = new JLabel(lastPreview.isEmpty() ? "(Đính kèm)" : lastPreview);
+                JLabel lblSub = new JLabel(lastPreview.isEmpty() ? "(Trống)" : lastPreview);
                 lblSub.setFont(FONT_SMALL);
                 lblSub.setForeground(COL_TEXT_MUTED);
 
@@ -1372,9 +1585,13 @@ public class MailClientGUI extends JFrame {
             }
         });
         listChatContacts.addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
+            if (!e.getValueIsAdjusting() && !updatingChatSelection) {
                 String sel = listChatContacts.getSelectedValue();
                 if (sel != null) {
+                    updatingChatSelection = true;
+                    listChatGroups.clearSelection();
+                    updatingChatSelection = false;
+                    selectedChatGroup = null;
                     selectedChatPeer = sel;
                     renderSelectedChatThread();
                 }
@@ -1384,7 +1601,90 @@ public class MailClientGUI extends JFrame {
         JScrollPane scrollContacts = new JScrollPane(listChatContacts);
         scrollContacts.setBorder(new EmptyBorder(6, 6, 6, 6));
         scrollContacts.getViewport().setBackground(COL_SURFACE);
-        leftContactsCard.add(scrollContacts, BorderLayout.CENTER);
+        contactsCard.add(scrollContacts, BorderLayout.CENTER);
+
+        RoundedPanel groupsCard = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
+        JPanel groupHeader = new JPanel(new BorderLayout(6, 0));
+        groupHeader.setBackground(COL_SURFACE_SUBTLE);
+        groupHeader.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, COL_BORDER),
+                new EmptyBorder(10, 14, 10, 14)
+        ));
+
+        JLabel lblGroupTitle = new JLabel("Nhóm chat");
+        lblGroupTitle.setFont(FONT_SECTION);
+        lblGroupTitle.setForeground(COL_TEXT_MAIN);
+
+        JButton btnCreateGroupPlus = createFlatButton("+", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 12);
+        btnCreateGroupPlus.setMargin(new Insets(3, 11, 3, 11));
+        btnCreateGroupPlus.setToolTipText("Tạo nhóm chat mới");
+        btnCreateGroupPlus.addActionListener(e -> promptCreateChatGroup());
+
+        groupHeader.add(lblGroupTitle, BorderLayout.WEST);
+        groupHeader.add(btnCreateGroupPlus, BorderLayout.EAST);
+        groupsCard.add(groupHeader, BorderLayout.NORTH);
+
+        modelChatGroups = new DefaultListModel<>();
+        listChatGroups = new JList<>(modelChatGroups);
+        listChatGroups.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        listChatGroups.setBackground(COL_SURFACE);
+        listChatGroups.setFixedCellHeight(62);
+        listChatGroups.setCellRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
+                RoundedPanel row = new RoundedPanel(14, isSelected ? COL_NAV_ACTIVE_BG : COL_SURFACE, null);
+                row.setBorder(new EmptyBorder(8, 12, 8, 12));
+
+                ChatGroup group = (ChatGroup) value;
+                List<ChatMessage> history = groupMessagesMap.get(group.getGroupId());
+                int msgCount = history == null ? 0 : history.size();
+                int memberCount = group.getMembers().size();
+
+                AvatarBadge avatar = new AvatarBadge(group.getGroupName(), 36);
+                JPanel textCol = new JPanel();
+                textCol.setLayout(new BoxLayout(textCol, BoxLayout.Y_AXIS));
+                textCol.setOpaque(false);
+                textCol.setBorder(new EmptyBorder(0, 10, 0, 0));
+
+                JLabel lblName = new JLabel(group.getGroupName() + (msgCount > 0 ? " (" + msgCount + ")" : ""));
+                lblName.setFont(FONT_UI_BOLD);
+                lblName.setForeground(isSelected ? COL_NAV_ACTIVE_FG : COL_TEXT_MAIN);
+
+                JLabel lblMembers = new JLabel(memberCount + " thành viên");
+                lblMembers.setFont(FONT_SMALL);
+                lblMembers.setForeground(COL_TEXT_MUTED);
+
+                textCol.add(lblName);
+                textCol.add(Box.createVerticalStrut(2));
+                textCol.add(lblMembers);
+
+                row.add(avatar, BorderLayout.WEST);
+                row.add(textCol, BorderLayout.CENTER);
+                return row;
+            }
+        });
+        listChatGroups.addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && !updatingChatSelection) {
+                ChatGroup sel = listChatGroups.getSelectedValue();
+                if (sel != null) {
+                    updatingChatSelection = true;
+                    listChatContacts.clearSelection();
+                    updatingChatSelection = false;
+                    selectedChatPeer = null;
+                    selectedChatGroup = sel;
+                    renderSelectedGroupThread();
+                }
+            }
+        });
+
+        JScrollPane scrollGroups = new JScrollPane(listChatGroups);
+        scrollGroups.setBorder(new EmptyBorder(6, 6, 6, 6));
+        scrollGroups.getViewport().setBackground(COL_SURFACE);
+        groupsCard.add(scrollGroups, BorderLayout.CENTER);
+
+        leftVerticalSplit.setTopComponent(contactsCard);
+        leftVerticalSplit.setBottomComponent(groupsCard);
+        leftColumn.add(leftVerticalSplit, BorderLayout.CENTER);
 
         chatRightCardLayout = new CardLayout();
         chatRightContainer = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
@@ -1393,7 +1693,7 @@ public class MailClientGUI extends JFrame {
         chatRightContainer.add(buildEmptyChatBubblePanel(), "EMPTY_CHAT");
         chatRightContainer.add(buildActiveChatThreadPanel(), "ACTIVE_CHAT");
 
-        chatSplit.setLeftComponent(leftContactsCard);
+        chatSplit.setLeftComponent(leftColumn);
         chatSplit.setRightComponent(chatRightContainer);
         chatOuter.add(chatSplit, BorderLayout.CENTER);
         return chatOuter;
@@ -1467,6 +1767,19 @@ public class MailClientGUI extends JFrame {
         lblEmptyAction.setForeground(COL_PRIMARY);
         lblEmptyAction.setAlignmentX(Component.CENTER_ALIGNMENT);
 
+        JPanel quickBtns = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
+        quickBtns.setOpaque(false);
+        quickBtns.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JButton btnEmptyBroadcast = createFlatButton("Gửi nhiều người", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 14);
+        btnEmptyBroadcast.addActionListener(e -> promptBroadcastChatMessage());
+
+        JButton btnEmptyGroup = createFlatButton("+ Tạo nhóm chat", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 14);
+        btnEmptyGroup.addActionListener(e -> promptCreateChatGroup());
+
+        quickBtns.add(btnEmptyBroadcast);
+        quickBtns.add(btnEmptyGroup);
+
         centerBox.add(plusBubbleButton);
         centerBox.add(Box.createVerticalStrut(18));
         centerBox.add(lblEmptyTitle);
@@ -1474,6 +1787,8 @@ public class MailClientGUI extends JFrame {
         centerBox.add(lblEmptySub);
         centerBox.add(Box.createVerticalStrut(8));
         centerBox.add(lblEmptyAction);
+        centerBox.add(Box.createVerticalStrut(14));
+        centerBox.add(quickBtns);
 
         emptyPanel.add(centerBox);
         return emptyPanel;
@@ -1493,21 +1808,41 @@ public class MailClientGUI extends JFrame {
         JPanel peerLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         peerLeft.setOpaque(false);
         chatHeaderAvatar = new AvatarBadge("U", 34);
+        JPanel peerTextStack = new JPanel();
+        peerTextStack.setLayout(new BoxLayout(peerTextStack, BoxLayout.Y_AXIS));
+        peerTextStack.setOpaque(false);
         lblChatPeerHeader = new JLabel("Cuộc trò chuyện");
         lblChatPeerHeader.setFont(FONT_SECTION);
         lblChatPeerHeader.setForeground(COL_TEXT_MAIN);
+        lblChatPeerSub = new JLabel(" ");
+        lblChatPeerSub.setFont(FONT_SMALL);
+        lblChatPeerSub.setForeground(COL_TEXT_MUTED);
+        peerTextStack.add(lblChatPeerHeader);
+        peerTextStack.add(lblChatPeerSub);
         peerLeft.add(chatHeaderAvatar);
-        peerLeft.add(lblChatPeerHeader);
+        peerLeft.add(peerTextStack);
+
+        JPanel topPeerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        topPeerActions.setOpaque(false);
+
+        JButton btnHeaderBroadcast = createFlatButton("Gửi nhiều", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 14);
+        btnHeaderBroadcast.addActionListener(e -> promptBroadcastChatMessage());
 
         JButton btnBackToPlusBubble = createFlatButton("+ Hội thoại mới", COL_SECONDARY_BG, COL_PRIMARY, COL_NAV_ACTIVE_BG, true, 14);
         btnBackToPlusBubble.addActionListener(e -> {
+            updatingChatSelection = true;
             listChatContacts.clearSelection();
+            listChatGroups.clearSelection();
+            updatingChatSelection = false;
             selectedChatPeer = null;
+            selectedChatGroup = null;
             chatRightCardLayout.show(chatRightContainer, "EMPTY_CHAT");
         });
 
+        topPeerActions.add(btnHeaderBroadcast);
+        topPeerActions.add(btnBackToPlusBubble);
         topPeerBar.add(peerLeft, BorderLayout.WEST);
-        topPeerBar.add(btnBackToPlusBubble, BorderLayout.EAST);
+        topPeerBar.add(topPeerActions, BorderLayout.EAST);
         activePanel.add(topPeerBar, BorderLayout.NORTH);
 
         pnlChatMessagesList = new JPanel();
@@ -1547,52 +1882,90 @@ public class MailClientGUI extends JFrame {
 
     private void rebuildChatThreadsFromEmails() {
         String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
-        new SwingWorker<Map<String, List<ChatMessage>>, Void>() {
+        new SwingWorker<Void, Void>() {
+            private Map<String, List<ChatMessage>> fetchedThreads;
+            private List<ChatGroup> fetchedGroups;
+
             @Override
-            protected Map<String, List<ChatMessage>> doInBackground() {
+            protected Void doInBackground() {
                 Map<String, List<ChatMessage>> map = new LinkedHashMap<>();
                 List<String> contacts = chatService.getContactedEmails(me);
                 for (String peer : contacts) {
                     List<ChatMessage> history = chatService.getChatHistory(me, peer);
                     map.put(peer, history);
                 }
-                return map;
+                fetchedThreads = map;
+                fetchedGroups = chatService.getGroups(me);
+                return null;
             }
 
             @Override
             protected void done() {
                 try {
-                    Map<String, List<ChatMessage>> latest = get();
-                    chatThreadsMap.clear();
-                    chatThreadsMap.putAll(latest);
+                    if (fetchedThreads != null) {
+                        chatThreadsMap.clear();
+                        chatThreadsMap.putAll(fetchedThreads);
+                    }
+                    if (fetchedGroups != null) {
+                        chatGroupsList.clear();
+                        chatGroupsList.addAll(fetchedGroups);
+                    }
 
                     if (navBtnChat != null) {
-                        navBtnChat.setText("Trò chuyện (" + chatThreadsMap.size() + ")");
+                        int total = chatThreadsMap.size() + chatGroupsList.size();
+                        navBtnChat.setText("Trò chuyện (" + total + ")");
                     }
-                    if (modelChatContacts == null) {
+                    if (modelChatContacts == null || modelChatGroups == null) {
                         return;
                     }
 
                     String prevPeer = selectedChatPeer;
+                    int prevGroupId = selectedChatGroup == null ? -1 : selectedChatGroup.getGroupId();
+
+                    updatingChatSelection = true;
                     modelChatContacts.clear();
-                    int idxToSelect = -1;
+                    int peerIdxToSelect = -1;
                     int idx = 0;
                     for (String peer : chatThreadsMap.keySet()) {
                         modelChatContacts.addElement(peer);
-                        if (peer.equalsIgnoreCase(prevPeer)) {
-                            idxToSelect = idx;
+                        if (prevGroupId <= 0 && peer.equalsIgnoreCase(prevPeer)) {
+                            peerIdxToSelect = idx;
                         }
                         idx++;
                     }
 
-                    if (modelChatContacts.isEmpty() || idxToSelect == -1) {
+                    modelChatGroups.clear();
+                    int groupIdxToSelect = -1;
+                    for (int i = 0; i < chatGroupsList.size(); i++) {
+                        ChatGroup g = chatGroupsList.get(i);
+                        modelChatGroups.addElement(g);
+                        if (prevGroupId > 0 && g.getGroupId() == prevGroupId) {
+                            groupIdxToSelect = i;
+                        }
+                    }
+
+                    if (groupIdxToSelect >= 0) {
+                        selectedChatGroup = chatGroupsList.get(groupIdxToSelect);
                         selectedChatPeer = null;
-                        chatRightCardLayout.show(chatRightContainer, "EMPTY_CHAT");
-                    } else {
-                        listChatContacts.setSelectedIndex(idxToSelect);
+                        listChatContacts.clearSelection();
+                        listChatGroups.setSelectedIndex(groupIdxToSelect);
+                        updatingChatSelection = false;
+                        renderSelectedGroupThread();
+                    } else if (peerIdxToSelect >= 0) {
+                        selectedChatGroup = null;
+                        selectedChatPeer = modelChatContacts.get(peerIdxToSelect);
+                        listChatGroups.clearSelection();
+                        listChatContacts.setSelectedIndex(peerIdxToSelect);
+                        updatingChatSelection = false;
                         renderSelectedChatThread();
+                    } else {
+                        updatingChatSelection = false;
+                        selectedChatPeer = null;
+                        selectedChatGroup = null;
+                        chatRightCardLayout.show(chatRightContainer, "EMPTY_CHAT");
                     }
                 } catch (Exception ignored) {
+                    updatingChatSelection = false;
                 }
             }
         }.execute();
@@ -1606,12 +1979,16 @@ public class MailClientGUI extends JFrame {
         chatRightCardLayout.show(chatRightContainer, "ACTIVE_CHAT");
         chatHeaderAvatar.updateIdentity(selectedChatPeer);
         lblChatPeerHeader.setText(selectedChatPeer);
+        lblChatPeerSub.setText("Trò chuyện trực tiếp");
+        lblChatPeerSub.setToolTipText(null);
 
         pnlChatMessagesList.removeAll();
         String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
         List<ChatMessage> messages = chatThreadsMap.get(selectedChatPeer);
         lastRenderedChatPeer = selectedChatPeer;
         lastRenderedChatMsgId = 0;
+        lastRenderedGroupId = 0;
+        lastRenderedGroupMsgId = 0;
 
         if (messages == null || messages.isEmpty()) {
             JLabel lblHint = new JLabel("Hãy gửi tin nhắn đầu tiên tới " + selectedChatPeer + "!");
@@ -1631,6 +2008,49 @@ public class MailClientGUI extends JFrame {
         pnlChatMessagesList.revalidate();
         pnlChatMessagesList.repaint();
         scrollChatToBottom();
+    }
+
+    private void renderSelectedGroupThread() {
+        if (selectedChatGroup == null) {
+            chatRightCardLayout.show(chatRightContainer, "EMPTY_CHAT");
+            return;
+        }
+        int groupId = selectedChatGroup.getGroupId();
+        chatRightCardLayout.show(chatRightContainer, "ACTIVE_CHAT");
+        chatHeaderAvatar.updateIdentity(selectedChatGroup.getGroupName());
+        lblChatPeerHeader.setText(selectedChatGroup.getGroupName());
+        String memberSummary = String.join(", ", selectedChatGroup.getMembers());
+        lblChatPeerSub.setText("Nhóm (" + selectedChatGroup.getMembers().size() + " tv): "
+                + (memberSummary.length() > 64 ? memberSummary.substring(0, 64) + "..." : memberSummary));
+        lblChatPeerSub.setToolTipText(memberSummary);
+
+        pnlChatMessagesList.removeAll();
+        String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
+        List<ChatMessage> cachedMessages = groupMessagesMap.get(groupId);
+        lastRenderedChatPeer = null;
+        lastRenderedChatMsgId = 0;
+        lastRenderedGroupId = groupId;
+        lastRenderedGroupMsgId = 0;
+
+        if (cachedMessages == null || cachedMessages.isEmpty()) {
+            JLabel lblHint = new JLabel("Chưa có tin nhắn trong nhóm " + selectedChatGroup.getGroupName() + ". Hãy gửi lời chào!");
+            lblHint.setFont(FONT_UI);
+            lblHint.setForeground(COL_TEXT_MUTED);
+            lblHint.setBorder(new EmptyBorder(16, 12, 16, 12));
+            pnlChatMessagesList.add(lblHint);
+        } else {
+            for (ChatMessage m : cachedMessages) {
+                pnlChatMessagesList.add(createChatBubbleRow(m, me));
+                if (m.getMessageId() > lastRenderedGroupMsgId) {
+                    lastRenderedGroupMsgId = m.getMessageId();
+                }
+            }
+        }
+
+        pnlChatMessagesList.revalidate();
+        pnlChatMessagesList.repaint();
+        scrollChatToBottom();
+        pollActiveGroupIncremental();
     }
 
     private JPanel createChatBubbleRow(ChatMessage m, String me) {
@@ -1710,21 +2130,216 @@ public class MailClientGUI extends JFrame {
             if (msg.isEmpty()) {
                 msg = "Xin chào!";
             }
+            selectedChatGroup = null;
             selectedChatPeer = peer;
             dispatchChatMessage(peer, msg);
         }
     }
 
-    private void sendQuickChatMessage() {
-        if (selectedChatPeer == null || selectedChatPeer.isEmpty()) {
+    private void promptBroadcastChatMessage() {
+        JTextField txtRecipients = new JTextField("", 26);
+        styleTextField(txtRecipients);
+        txtRecipients.setToolTipText("Nhập nhiều email, cách nhau bởi dấu phẩy (,), chấm phẩy (;) hoặc khoảng trắng");
+
+        JTextArea txtMessage = new JTextArea(4, 26);
+        txtMessage.setFont(FONT_UI);
+        txtMessage.setLineWrap(true);
+        txtMessage.setWrapStyleWord(true);
+        txtMessage.setBorder(new EmptyBorder(8, 10, 8, 10));
+        JScrollPane msgScroll = new JScrollPane(txtMessage);
+        msgScroll.setBorder(BorderFactory.createLineBorder(COL_BORDER, 1, true));
+
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 4, 5, 4);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.gridx = 0;
+        gbc.gridy = 0;
+        gbc.weightx = 0;
+        form.add(new JLabel("Email nhận (, ; hoặc khoảng trắng):"), gbc);
+        gbc.gridx = 0;
+        gbc.gridy = 1;
+        gbc.weightx = 1.0;
+        form.add(txtRecipients, gbc);
+        gbc.gridx = 0;
+        gbc.gridy = 2;
+        form.add(new JLabel("Nội dung tin nhắn:"), gbc);
+        gbc.gridx = 0;
+        gbc.gridy = 3;
+        form.add(msgScroll, gbc);
+
+        if (JOptionPane.showConfirmDialog(this, form, "Gửi tin nhắn cho nhiều người (Broadcast)",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
             return;
         }
+
+        List<String> parsed = ValidationUtil.parseEmailList(txtRecipients.getText());
+        String text = txtMessage.getText().trim();
+        if (parsed.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng nhập ít nhất 1 địa chỉ Email!", "Thiếu người nhận", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (text.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng nhập nội dung tin nhắn!", "Thiếu nội dung", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
+        List<String> validReceivers = new ArrayList<>();
+        List<String> invalidReceivers = new ArrayList<>();
+        for (String addr : parsed) {
+            if (!ValidationUtil.isValidEmailSyntax(addr)) {
+                invalidReceivers.add(addr);
+            } else if (!addr.equals(me)) {
+                validReceivers.add(addr);
+            }
+        }
+        if (validReceivers.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Không có địa chỉ người nhận hợp lệ!", "Email không hợp lệ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!invalidReceivers.isEmpty()) {
+            int ok = JOptionPane.showConfirmDialog(this,
+                    "Bỏ qua địa chỉ không hợp lệ: " + String.join(", ", invalidReceivers)
+                            + "\nTiếp tục gửi cho " + validReceivers.size() + " người?",
+                    "Xác nhận gửi Broadcast", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (ok != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+
+        new Thread(() -> {
+            ChatClientService.BroadcastResult result = chatService.sendBroadcastMessage(me, validReceivers, text);
+            SwingUtilities.invokeLater(() -> {
+                if (result.success) {
+                    int totalFail = result.failCount + invalidReceivers.size();
+                    JOptionPane.showMessageDialog(this,
+                            "Đã gửi broadcast: " + result.sentCount + " thành công, " + totalFail + " thất bại.",
+                            "Gửi tin nhắn nhiều người", JOptionPane.INFORMATION_MESSAGE);
+                    rebuildChatThreadsFromEmails();
+                } else {
+                    JOptionPane.showMessageDialog(this,
+                            "Lỗi gửi broadcast: " + result.errorMessage,
+                            "Lỗi", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+        }).start();
+    }
+
+    private void promptCreateChatGroup() {
+        JTextField txtGroupName = new JTextField("", 24);
+        JTextField txtMembers = new JTextField("", 24);
+        styleTextField(txtGroupName);
+        styleTextField(txtMembers);
+        txtMembers.setToolTipText("Nhập email các thành viên, cách nhau bởi dấu phẩy (,), chấm phẩy (;) hoặc khoảng trắng");
+
+        JPanel form = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 4, 5, 4);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.gridx = 0;
+        gbc.gridy = 0;
+        gbc.weightx = 1.0;
+        form.add(new JLabel("Tên nhóm chat:"), gbc);
+        gbc.gridy = 1;
+        form.add(txtGroupName, gbc);
+        gbc.gridy = 2;
+        form.add(new JLabel("Email thành viên (cách nhau bởi , ; hoặc khoảng trắng):"), gbc);
+        gbc.gridy = 3;
+        form.add(txtMembers, gbc);
+        JLabel lblHint = new JLabel("Tài khoản của bạn sẽ tự động được thêm vào nhóm.");
+        lblHint.setFont(FONT_SMALL);
+        lblHint.setForeground(COL_TEXT_MUTED);
+        gbc.gridy = 4;
+        form.add(lblHint, gbc);
+
+        if (JOptionPane.showConfirmDialog(this, form, "Tạo nhóm chat mới",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String groupName = txtGroupName.getText().trim();
+        if (groupName.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng nhập tên nhóm chat!", "Thiếu tên nhóm", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (groupName.length() > 120) {
+            JOptionPane.showMessageDialog(this, "Tên nhóm tối đa 120 ký tự!", "Tên nhóm quá dài", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        List<String> parsedMembers = ValidationUtil.parseEmailList(txtMembers.getText());
+        List<String> validMembers = new ArrayList<>();
+        List<String> invalidMembers = new ArrayList<>();
+        String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
+        for (String email : parsedMembers) {
+            if (!ValidationUtil.isValidEmailSyntax(email)) {
+                invalidMembers.add(email);
+            } else if (!email.equals(me)) {
+                validMembers.add(email);
+            }
+        }
+        if (!invalidMembers.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Phát hiện email thành viên không hợp lệ:\n" + String.join(", ", invalidMembers),
+                    "Email không hợp lệ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (validMembers.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Vui lòng nhập ít nhất 1 email thành viên khác ngoài bạn!",
+                    "Thiếu thành viên", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        new Thread(() -> {
+            ChatGroup created = chatService.createGroup(me, groupName, validMembers);
+            String err = chatService.getLastErrorMessage();
+            SwingUtilities.invokeLater(() -> {
+                if (created != null) {
+                    selectedChatPeer = null;
+                    selectedChatGroup = created;
+                    groupMessagesMap.put(created.getGroupId(), new ArrayList<>());
+                    rebuildChatThreadsFromEmails();
+                } else {
+                    JOptionPane.showMessageDialog(this, "Không tạo được nhóm chat: " + err, "Lỗi", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+        }).start();
+    }
+
+    private void sendQuickChatMessage() {
         String text = txtChatInput.getText().trim();
         if (text.isEmpty()) {
             return;
         }
+        if (selectedChatGroup != null) {
+            txtChatInput.setText("");
+            dispatchGroupMessage(selectedChatGroup.getGroupId(), text);
+            return;
+        }
+        if (selectedChatPeer == null || selectedChatPeer.isEmpty()) {
+            return;
+        }
         txtChatInput.setText("");
         dispatchChatMessage(selectedChatPeer, text);
+    }
+
+    private void dispatchGroupMessage(int groupId, String content) {
+        btnChatSend.setEnabled(false);
+        new Thread(() -> {
+            ChatMessage saved = chatService.sendGroupMessage(groupId, currentUser.getEmail(), content);
+            String err = chatService.getLastErrorMessage();
+            SwingUtilities.invokeLater(() -> {
+                btnChatSend.setEnabled(true);
+                if (saved != null) {
+                    pollActiveGroupIncremental();
+                } else {
+                    JOptionPane.showMessageDialog(this, err,
+                            "Lỗi gửi tin nhắn nhóm", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+        }).start();
     }
 
     private void dispatchChatMessage(String targetPeer, String content) {
@@ -1735,6 +2350,7 @@ public class MailClientGUI extends JFrame {
             SwingUtilities.invokeLater(() -> {
                 btnChatSend.setEnabled(true);
                 if (ok) {
+                    selectedChatGroup = null;
                     selectedChatPeer = targetPeer;
                     if (chatThreadsMap.containsKey(targetPeer)) {
                         pollActiveChatIncremental();
@@ -1749,9 +2365,8 @@ public class MailClientGUI extends JFrame {
         }).start();
     }
 
-    // Settings
     private JPanel buildSettingsView() {
-        JPanel outer = new JPanel(new BorderLayout(0, 16));
+        JPanel outer = new JPanel(new BorderLayout(0, 0));
         outer.setOpaque(false);
 
         RoundedPanel gmailCard = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
@@ -1896,15 +2511,122 @@ public class MailClientGUI extends JFrame {
 
         protoCard.add(protoForm, BorderLayout.CENTER);
 
+        RoundedPanel sigCard = new RoundedPanel(18, COL_SURFACE, COL_BORDER);
+
+        JPanel sigHeader = new JPanel(new BorderLayout());
+        sigHeader.setBackground(COL_SURFACE_SUBTLE);
+        sigHeader.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, COL_BORDER),
+                new EmptyBorder(14, 22, 14, 22)
+        ));
+        JLabel lblSigTitle = new JLabel("3. Chữ ký Email (Tự động chèn khi soạn thư mới / chuyển tiếp)");
+        lblSigTitle.setFont(FONT_SECTION);
+        lblSigTitle.setForeground(COL_TEXT_MAIN);
+        sigHeader.add(lblSigTitle, BorderLayout.WEST);
+        sigCard.add(sigHeader, BorderLayout.NORTH);
+
+        JPanel sigForm = new JPanel(new BorderLayout(0, 10));
+        sigForm.setBackground(COL_SURFACE);
+        sigForm.setBorder(new EmptyBorder(18, 24, 18, 24));
+
+        JLabel lblSigHint = new JLabel("Chữ ký nhiều dòng sẽ được lưu trên tài khoản của bạn và chèn tự động khi bật tùy chọn ở tab Soạn thư.");
+        lblSigHint.setFont(FONT_SMALL);
+        lblSigHint.setForeground(COL_TEXT_MUTED);
+
+        txtSettingSignature = new JTextArea(savedEmailSignature, 5, 40);
+        txtSettingSignature.setFont(FONT_UI);
+        txtSettingSignature.setForeground(COL_TEXT_MAIN);
+        txtSettingSignature.setLineWrap(true);
+        txtSettingSignature.setWrapStyleWord(true);
+        txtSettingSignature.setMargin(new Insets(10, 12, 10, 12));
+
+        JScrollPane sigScroll = new JScrollPane(txtSettingSignature);
+        sigScroll.setBorder(BorderFactory.createLineBorder(COL_BORDER, 1, true));
+
+        JPanel sigBtnBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        sigBtnBar.setOpaque(false);
+
+        btnSaveSignature = createFlatButton("Lưu chữ ký", COL_PRIMARY, Color.WHITE, COL_PRIMARY_HOVER, true, 16);
+        btnSaveSignature.addActionListener(e -> saveEmailSignatureFromSettings(txtSettingSignature.getText()));
+
+        btnClearSignature = createFlatButton("Xóa chữ ký", COL_SECONDARY_BG, COL_DANGER, new Color(254, 226, 226), false, 16);
+        btnClearSignature.addActionListener(e -> saveEmailSignatureFromSettings(""));
+
+        sigBtnBar.add(btnSaveSignature);
+        sigBtnBar.add(btnClearSignature);
+
+        sigForm.add(lblSigHint, BorderLayout.NORTH);
+        sigForm.add(sigScroll, BorderLayout.CENTER);
+        sigForm.add(sigBtnBar, BorderLayout.SOUTH);
+        sigCard.add(sigForm, BorderLayout.CENTER);
+
         JPanel stack = new JPanel();
         stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
         stack.setOpaque(false);
+        stack.setBackground(COL_BG_APP);
+        stack.setBorder(new EmptyBorder(0, 0, 16, 4));
         stack.add(gmailCard);
         stack.add(Box.createVerticalStrut(16));
         stack.add(protoCard);
+        stack.add(Box.createVerticalStrut(16));
+        stack.add(sigCard);
 
-        outer.add(stack, BorderLayout.NORTH);
+        JPanel topAnchor = new JPanel(new BorderLayout());
+        topAnchor.setBackground(COL_BG_APP);
+        topAnchor.add(stack, BorderLayout.NORTH);
+
+        JScrollPane settingsScroll = new JScrollPane(topAnchor);
+        settingsScroll.setBorder(null);
+        settingsScroll.getViewport().setBackground(COL_BG_APP);
+        settingsScroll.getVerticalScrollBar().setUnitIncrement(16);
+
+        outer.add(settingsScroll, BorderLayout.CENTER);
         return outer;
+    }
+
+    private void saveEmailSignatureFromSettings(String rawSignature) {
+        final String sig = rawSignature == null ? "" : rawSignature.replace("\r\n", "\n").replace("\r", "\n");
+        if (btnSaveSignature != null) {
+            btnSaveSignature.setEnabled(false);
+        }
+        if (btnClearSignature != null) {
+            btnClearSignature.setEnabled(false);
+        }
+        new Thread(() -> {
+            boolean ok = mailSyncService.updateSignature(currentUser.getEmail(), sig);
+            String err = mailSyncService.getLastErrorMessage();
+            SwingUtilities.invokeLater(() -> {
+                if (btnSaveSignature != null) {
+                    btnSaveSignature.setEnabled(true);
+                }
+                if (btnClearSignature != null) {
+                    btnClearSignature.setEnabled(true);
+                }
+                if (ok) {
+                    String oldSig = savedEmailSignature == null ? "" : savedEmailSignature.trim();
+                    savedEmailSignature = sig;
+                    currentUser.setEmailSignature(sig);
+                    if (txtSettingSignature != null && !txtSettingSignature.getText().equals(sig)) {
+                        txtSettingSignature.setText(sig);
+                    }
+                    if (txtComposeBody != null && chkIncludeSignature != null && chkIncludeSignature.isSelected()) {
+                        String currentBody = txtComposeBody.getText();
+                        String oldAutoBlock = oldSig.isEmpty() ? "" : ("\n\n--\n" + oldSig);
+                        if (currentBody.isBlank() || (!oldAutoBlock.isEmpty() && currentBody.equals(oldAutoBlock))) {
+                            txtComposeBody.setText(sig.isBlank() ? "" : ("\n\n--\n" + sig.trim()));
+                            txtComposeBody.setCaretPosition(0);
+                        }
+                    }
+                    JOptionPane.showMessageDialog(this,
+                            sig.isBlank() ? "Đã xóa chữ ký email thành công!" : "Đã lưu chữ ký email thành công!",
+                            "Cài đặt chữ ký", JOptionPane.INFORMATION_MESSAGE);
+                } else {
+                    JOptionPane.showMessageDialog(this,
+                            "Không lưu được chữ ký email: " + err,
+                            "Lỗi lưu chữ ký", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+        }).start();
     }
 
     private void verifyAndSaveGmailCredentials() {
@@ -1999,6 +2721,7 @@ public class MailClientGUI extends JFrame {
         activeReceiveProtocol = currentUser.getReceiveProtocol();
         tcpServerHost = resolveEffectiveServerHost(currentUser.getTcpServerHost());
         tcpSmtpPort = currentUser.getSmtpServerPort();
+        savedEmailSignature = currentUser.getEmailSignature();
 
         localSmtpService.updateEndpoint(tcpServerHost, tcpSmtpPort);
         mailSyncService.setServerHost(tcpServerHost);
@@ -2023,7 +2746,12 @@ public class MailClientGUI extends JFrame {
         }).start();
     }
 
-    // Attachment
+    private String sanitizeFileName(String rawName) {
+        String base = (rawName == null || rawName.isBlank()) ? "attachment.bin" : new File(rawName).getName();
+        String cleaned = base.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1F]", "_").trim();
+        return cleaned.isEmpty() ? "attachment.bin" : cleaned;
+    }
+
     private File ensureAttachmentCachedLocally(EmailAttachment meta) {
         if (meta == null || meta.getAttachmentId() <= 0) {
             return null;
@@ -2032,13 +2760,38 @@ public class MailClientGUI extends JFrame {
         if (!cacheDir.exists()) {
             cacheDir.mkdirs();
         }
-        String safeName = meta.getAttachmentId() + "_" + new File(meta.getFileName()).getName();
+        String safeName = meta.getAttachmentId() + "_" + sanitizeFileName(meta.getFileName());
         File cachedFile = new File(cacheDir, safeName);
         if (cachedFile.exists() && cachedFile.length() > 0) {
             return cachedFile;
         }
         boolean downloaded = mailSyncService.downloadAttachment(meta.getAttachmentId(), cachedFile);
         return downloaded ? cachedFile : null;
+    }
+
+    private File cacheForwardAttachmentLocally(EmailAttachment att) {
+        if (att == null) {
+            return null;
+        }
+        File baseDir = new File("cache_attachments");
+        String folderKey = att.getAttachmentId() > 0 ? ("fwd_" + att.getAttachmentId()) : ("fwd_" + System.nanoTime());
+        File subDir = new File(baseDir, folderKey);
+        if (!subDir.exists()) {
+            subDir.mkdirs();
+        }
+        File target = new File(subDir, sanitizeFileName(att.getFileName()));
+        try {
+            if (att.getBase64Data() != null && !att.getBase64Data().isEmpty()) {
+                att.saveToDisk(target);
+                return target;
+            }
+            if (att.getAttachmentId() > 0) {
+                boolean ok = mailSyncService.downloadAttachment(att.getAttachmentId(), target);
+                return ok ? target : null;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private void openOrSaveSelectedAttachment() {
@@ -2053,48 +2806,88 @@ public class MailClientGUI extends JFrame {
             return;
         }
 
-        new SwingWorker<File, Void>() {
-            private String originalFileName = email.getAttachmentSummary();
-
+        new SwingWorker<EmailMessage, Void>() {
             @Override
-            protected File doInBackground() {
-                EmailMessage detail = mailSyncService.fetchEmailDetails(email.getEmailId());
-                if (detail == null || detail.getAttachments().isEmpty()) {
-                    return null;
-                }
-                EmailAttachment meta = detail.getAttachments().get(0);
-                originalFileName = meta.getFileName();
-                return ensureAttachmentCachedLocally(meta);
+            protected EmailMessage doInBackground() {
+                return mailSyncService.fetchEmailDetails(email.getEmailId());
             }
 
             @Override
             protected void done() {
                 try {
-                    File targetFile = get();
-                    if (targetFile == null || !targetFile.exists()) {
+                    EmailMessage detail = get();
+                    if (detail == null || detail.getAttachments().isEmpty()) {
                         JOptionPane.showMessageDialog(MailClientGUI.this,
-                                "Không tải được tệp đính kèm từ Mail Server!",
+                                "Không tải được danh sách tệp đính kèm từ Mail Server!",
                                 "Lỗi tệp đính kèm", JOptionPane.WARNING_MESSAGE);
                         return;
                     }
-                    Object[] options = {"Mở tệp trực tiếp", "Lưu về máy (Save As...)", "Đóng"};
-                    int choice = JOptionPane.showOptionDialog(MailClientGUI.this,
-                            "Tệp đính kèm: " + originalFileName + " (" + targetFile.length() + " bytes)",
-                            "Quản lý Tệp đính kèm",
-                            JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE,
-                            null, options, options[0]);
-
-                    if (choice == 0) {
-                        java.awt.Desktop.getDesktop().open(targetFile);
-                    } else if (choice == 1) {
-                        JFileChooser saver = new JFileChooser();
-                        saver.setSelectedFile(new File(originalFileName));
-                        if (saver.showSaveDialog(MailClientGUI.this) == JFileChooser.APPROVE_OPTION) {
-                            File dest = saver.getSelectedFile();
-                            Files.copy(targetFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                            JOptionPane.showMessageDialog(MailClientGUI.this, "Đã lưu tệp tại:\n" + dest.getAbsolutePath());
+                    EmailAttachment chosenMeta = detail.getAttachments().get(0);
+                    if (detail.getAttachments().size() > 1) {
+                        String[] labels = new String[detail.getAttachments().size()];
+                        for (int i = 0; i < detail.getAttachments().size(); i++) {
+                            EmailAttachment a = detail.getAttachments().get(i);
+                            labels[i] = (i + 1) + ". " + a.getFileName() + " (" + a.getFileSize() + " bytes)";
+                        }
+                        String picked = (String) JOptionPane.showInputDialog(
+                                MailClientGUI.this,
+                                "Chọn tệp đính kèm cần mở hoặc lưu:",
+                                "Nhiều tệp đính kèm",
+                                JOptionPane.PLAIN_MESSAGE,
+                                null,
+                                labels,
+                                labels[0]
+                        );
+                        if (picked == null) {
+                            return;
+                        }
+                        for (int i = 0; i < labels.length; i++) {
+                            if (labels[i].equals(picked)) {
+                                chosenMeta = detail.getAttachments().get(i);
+                                break;
+                            }
                         }
                     }
+                    final EmailAttachment finalMeta = chosenMeta;
+                    new SwingWorker<File, Void>() {
+                        @Override
+                        protected File doInBackground() {
+                            return ensureAttachmentCachedLocally(finalMeta);
+                        }
+
+                        @Override
+                        protected void done() {
+                            try {
+                                File targetFile = get();
+                                if (targetFile == null || !targetFile.exists()) {
+                                    JOptionPane.showMessageDialog(MailClientGUI.this,
+                                            "Không tải được tệp đính kèm từ Mail Server!",
+                                            "Lỗi tệp đính kèm", JOptionPane.WARNING_MESSAGE);
+                                    return;
+                                }
+                                Object[] options = {"Mở tệp trực tiếp", "Lưu về máy (Save As...)", "Đóng"};
+                                int choice = JOptionPane.showOptionDialog(MailClientGUI.this,
+                                        "Tệp đính kèm: " + finalMeta.getFileName() + " (" + targetFile.length() + " bytes)",
+                                        "Quản lý Tệp đính kèm",
+                                        JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                                        null, options, options[0]);
+
+                                if (choice == 0) {
+                                    java.awt.Desktop.getDesktop().open(targetFile);
+                                } else if (choice == 1) {
+                                    JFileChooser saver = new JFileChooser();
+                                    saver.setSelectedFile(new File(sanitizeFileName(finalMeta.getFileName())));
+                                    if (saver.showSaveDialog(MailClientGUI.this) == JFileChooser.APPROVE_OPTION) {
+                                        File dest = saver.getSelectedFile();
+                                        Files.copy(targetFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                                        JOptionPane.showMessageDialog(MailClientGUI.this, "Đã lưu tệp tại:\n" + dest.getAbsolutePath());
+                                    }
+                                }
+                            } catch (Exception ex) {
+                                JOptionPane.showMessageDialog(MailClientGUI.this, "Lỗi thao tác tệp: " + ex.getMessage());
+                            }
+                        }
+                    }.execute();
                 } catch (Exception ex) {
                     JOptionPane.showMessageDialog(MailClientGUI.this, "Lỗi thao tác tệp: " + ex.getMessage());
                 }
@@ -2109,6 +2902,8 @@ public class MailClientGUI extends JFrame {
             return;
         }
         EmailMessage e = displayedMailboxEmails.get(row);
+        selectedComposeAttachmentFiles.clear();
+        updateComposeAttachmentField();
         txtComposeTo.setText(viewingInbox ? e.getSenderEmail() : e.getRecipientEmail());
         String sub = e.getSubject();
         txtComposeSubject.setText(sub.startsWith("Re:") ? sub : ("Re: " + sub));
@@ -2116,6 +2911,93 @@ public class MailClientGUI extends JFrame {
         switchNavigation(2);
         txtComposeBody.requestFocusInWindow();
         txtComposeBody.setCaretPosition(0);
+    }
+
+    private void forwardSelectedEmail() {
+        int row = tblMail.getSelectedRow();
+        if (row < 0 || row >= displayedMailboxEmails.size()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn một thư để chuyển tiếp!");
+            return;
+        }
+        final EmailMessage selected = displayedMailboxEmails.get(row);
+        btnForwardMail.setEnabled(false);
+        btnForwardMail.setText("Đang tải...");
+
+        new SwingWorker<EmailMessage, Void>() {
+            private final List<File> cachedFiles = new ArrayList<>();
+            private int failedAttachmentCount = 0;
+            private String errorMsg = "";
+
+            @Override
+            protected EmailMessage doInBackground() {
+                EmailMessage full = mailSyncService.fetchEmailForForward(selected.getEmailId());
+                if (full == null) {
+                    errorMsg = mailSyncService.getLastErrorMessage();
+                    return null;
+                }
+                for (EmailAttachment att : full.getAttachments()) {
+                    File cached = cacheForwardAttachmentLocally(att);
+                    if (cached != null && cached.exists()) {
+                        cachedFiles.add(cached);
+                    } else {
+                        failedAttachmentCount++;
+                    }
+                }
+                return full;
+            }
+
+            @Override
+            protected void done() {
+                btnForwardMail.setEnabled(true);
+                btnForwardMail.setText("Chuyển tiếp");
+                try {
+                    EmailMessage full = get();
+                    if (full == null) {
+                        JOptionPane.showMessageDialog(MailClientGUI.this,
+                                "Không tải được dữ liệu thư để chuyển tiếp: " + errorMsg,
+                                "Lỗi chuyển tiếp", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    txtComposeTo.setText("");
+                    String oldSubject = full.getSubject();
+                    String fwdSubject = oldSubject.toLowerCase(Locale.ROOT).startsWith("fwd:")
+                            ? oldSubject : ("Fwd: " + oldSubject);
+                    txtComposeSubject.setText(fwdSubject);
+
+                    String quote = "\n\n---------- Thư chuyển tiếp ----------\n"
+                            + "Người gửi: " + full.getSenderEmail() + "\n"
+                            + "Người nhận: " + full.getRecipientEmail() + "\n"
+                            + "Thời gian: " + full.getFormattedSentAt() + "\n"
+                            + "Chủ đề: " + oldSubject + "\n\n"
+                            + full.getBody();
+
+                    String composeBody = (chkIncludeSignature != null && chkIncludeSignature.isSelected() && !savedEmailSignature.isBlank())
+                            ? ("\n\n--\n" + savedEmailSignature.trim() + quote)
+                            : quote;
+                    txtComposeBody.setText(composeBody);
+                    txtComposeBody.setCaretPosition(0);
+
+                    selectedComposeAttachmentFiles.clear();
+                    for (File f : cachedFiles) {
+                        addComposeAttachmentFile(f);
+                    }
+                    updateComposeAttachmentField();
+
+                    switchNavigation(2);
+                    txtComposeTo.requestFocusInWindow();
+
+                    if (failedAttachmentCount > 0) {
+                        JOptionPane.showMessageDialog(MailClientGUI.this,
+                                "Đã tải thư chuyển tiếp nhưng có " + failedAttachmentCount + " tệp đính kèm không thể khôi phục.",
+                                "Cảnh báo đính kèm", JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(MailClientGUI.this,
+                            "Lỗi chuẩn bị chuyển tiếp thư: " + ex.getMessage(),
+                            "Lỗi chuyển tiếp", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void deleteSelectedEmail() {
@@ -2143,13 +3025,17 @@ public class MailClientGUI extends JFrame {
         }).start();
     }
 
-    // Sync
     private void startAutoSyncTimer() {
         autoSyncTimer = new Timer(4000, e -> checkUpdatesInBackground());
         autoSyncTimer.start();
 
         chatSyncTimer = new Timer(1500, e -> {
-            if (viewingChatTab && selectedChatPeer != null) {
+            if (!viewingChatTab) {
+                return;
+            }
+            if (selectedChatGroup != null) {
+                pollActiveGroupIncremental();
+            } else if (selectedChatPeer != null) {
                 pollActiveChatIncremental();
             }
         });
@@ -2172,15 +3058,14 @@ public class MailClientGUI extends JFrame {
 
             @Override
             protected void done() {
-                chatPollInFlight = false;
                 try {
                     List<ChatMessage> latest = get();
-                    if (latest == null || !peer.equalsIgnoreCase(selectedChatPeer)) {
+                    if (latest == null || selectedChatGroup != null || !peer.equalsIgnoreCase(selectedChatPeer)) {
                         return;
                     }
                     int latestId = latest.isEmpty() ? 0 : latest.get(latest.size() - 1).getMessageId();
                     if (peer.equalsIgnoreCase(lastRenderedChatPeer) && latestId == lastRenderedChatMsgId) {
-                        return; // Không có tin nhắn mới -> bỏ qua, không vẽ lại UI
+                        return;
                     }
 
                     boolean hadMessages = lastRenderedChatMsgId > 0;
@@ -2203,6 +3088,73 @@ public class MailClientGUI extends JFrame {
                         listChatContacts.repaint();
                     }
                 } catch (Exception ignored) {
+                } finally {
+                    chatPollInFlight = false;
+                }
+            }
+        }.execute();
+    }
+
+    private void pollActiveGroupIncremental() {
+        final ChatGroup group = selectedChatGroup;
+        if (group == null || group.getGroupId() <= 0 || chatPollInFlight) {
+            return;
+        }
+        final int groupId = group.getGroupId();
+        final int afterId = (groupId == lastRenderedGroupId) ? lastRenderedGroupMsgId : 0;
+        final String me = ValidationUtil.normalizeEmail(currentUser.getEmail());
+        chatPollInFlight = true;
+
+        new SwingWorker<List<ChatMessage>, Void>() {
+            @Override
+            protected List<ChatMessage> doInBackground() {
+                return chatService.getGroupHistory(groupId, me, afterId);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<ChatMessage> incoming = get();
+                    if (incoming == null || incoming.isEmpty()
+                            || selectedChatGroup == null
+                            || selectedChatGroup.getGroupId() != groupId) {
+                        return;
+                    }
+                    List<ChatMessage> stored = groupMessagesMap.computeIfAbsent(groupId, k -> new ArrayList<>());
+                    if (afterId == 0) {
+                        stored.clear();
+                        stored.addAll(incoming);
+                        pnlChatMessagesList.removeAll();
+                        lastRenderedGroupId = groupId;
+                        lastRenderedGroupMsgId = 0;
+                        for (ChatMessage m : stored) {
+                            pnlChatMessagesList.add(createChatBubbleRow(m, me));
+                            if (m.getMessageId() > lastRenderedGroupMsgId) {
+                                lastRenderedGroupMsgId = m.getMessageId();
+                            }
+                        }
+                    } else {
+                        boolean hadRendered = lastRenderedGroupMsgId > 0;
+                        if (!hadRendered) {
+                            pnlChatMessagesList.removeAll();
+                        }
+                        for (ChatMessage m : incoming) {
+                            if (m.getMessageId() > lastRenderedGroupMsgId) {
+                                stored.add(m);
+                                pnlChatMessagesList.add(createChatBubbleRow(m, me));
+                                lastRenderedGroupMsgId = m.getMessageId();
+                            }
+                        }
+                    }
+                    pnlChatMessagesList.revalidate();
+                    pnlChatMessagesList.repaint();
+                    scrollChatToBottom();
+                    if (listChatGroups != null) {
+                        listChatGroups.repaint();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    chatPollInFlight = false;
                 }
             }
         }.execute();
@@ -2313,7 +3265,6 @@ public class MailClientGUI extends JFrame {
         launch();
     }
 
-    // Auth
     public static class AuthDialog extends JFrame {
         private final MailSyncClientService syncService;
         private UserAccount authenticatedAccount;

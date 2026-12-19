@@ -5,9 +5,6 @@ import java.time.LocalDateTime;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.mailworkspace.config.ServerProperties;
 
-/**
- * Thực thể ánh xạ 1-1 với bảng users trong PostgreSQL.
- */
 public class UserAccount {
     private int userId;
     private String email;
@@ -22,6 +19,7 @@ public class UserAccount {
     private String receiveProtocol = "IMAP";
     private String tcpServerHost = ServerProperties.DEFAULT_SERVER_HOST;
     private int smtpServerPort = ServerProperties.SMTP_PORT;
+    private String emailSignature = "";
 
     private LocalDateTime createdAt;
     private LocalDateTime lastLogin;
@@ -107,6 +105,14 @@ public class UserAccount {
 
     public void setSmtpServerPort(int smtpServerPort) {
         this.smtpServerPort = smtpServerPort;
+    }
+
+    public String getEmailSignature() {
+        return emailSignature == null ? "" : emailSignature;
+    }
+
+    public void setEmailSignature(String emailSignature) {
+        this.emailSignature = emailSignature;
     }
 
     public LocalDateTime getCreatedAt() {

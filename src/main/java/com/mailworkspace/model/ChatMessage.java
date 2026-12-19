@@ -1,15 +1,13 @@
-package com. mailworkspace.model;
+package com.mailworkspace.model;
 
 import java.time.LocalDateTime;
 
-import com.fasterxml. jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.mailworkspace.util.ValidationUtil;
 
-/**
- * Thực thể ánh xạ 1-1 với bảng chat_messages trong PostgreSQL.
- */
 public class ChatMessage {
     private int messageId;
+    private int groupId;
     private String senderEmail;
     private String receiverEmail;
     private String messageText;
@@ -26,12 +24,28 @@ public class ChatMessage {
         this.sentAt = LocalDateTime.now();
     }
 
+    public ChatMessage(int groupId, String senderEmail, String messageText) {
+        this.groupId = groupId;
+        this.senderEmail = senderEmail;
+        this.receiverEmail = "";
+        this.messageText = messageText;
+        this.sentAt = LocalDateTime.now();
+    }
+
     public int getMessageId() {
         return messageId;
     }
 
     public void setMessageId(int messageId) {
         this.messageId = messageId;
+    }
+
+    public int getGroupId() {
+        return groupId;
+    }
+
+    public void setGroupId(int groupId) {
+        this.groupId = groupId;
     }
 
     public String getSenderEmail() {

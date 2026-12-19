@@ -14,9 +14,6 @@ import com.mailworkspace.config.ServerProperties;
 import com.mailworkspace.model.UserAccount;
 import com.mailworkspace.util.ValidationUtil;
 
-/**
- * Tầng truy xuất CSDL cho bảng users (Đăng ký, Xác thực BCrypt, Đổi mật khẩu, Cấu hình Gmail & TCP).
- */
 public class UserRepository {
 
     public void ensureSampleAccounts() {
@@ -155,6 +152,20 @@ public class UserRepository {
         }
     }
 
+    public boolean updateSignature(String email, String signature) throws SQLException {
+        String normalized = ValidationUtil.normalizeEmail(email);
+        if (!ValidationUtil.isValidEmailSyntax(normalized)) {
+            return false;
+        }
+        String sql = "UPDATE users SET email_signature = ? WHERE email = ?";
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, signature == null ? "" : signature);
+            ps.setString(2, normalized);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
     private void updateLastLogin(String email) {
         String sql = "UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE email = ?";
         try (Connection conn = DatabaseConfig.getConnection();
@@ -177,6 +188,7 @@ public class UserRepository {
         u.setReceiveProtocol(rs.getString("receive_protocol"));
         u.setTcpServerHost(rs.getString("tcp_server_host"));
         u.setSmtpServerPort(rs.getInt("smtp_server_port"));
+        u.setEmailSignature(rs.getString("email_signature"));
 
         Timestamp created = rs.getTimestamp("created_at");
         if (created != null) {
