@@ -111,22 +111,3 @@ $m2 = "$env:USERPROFILE\.m2\repository"
 $jars = (Get-ChildItem "$m2\org\postgresql","$m2\com\zaxxer","$m2\com\fasterxml","$m2\org\mindrot","$m2\org\slf4j" -Recurse -Filter "*.jar" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) -join ";"
 java -cp "target\classes;$jars" com.vku.mailworkspace.server.MailServerLauncher
 ```
-
-*(Thay `com.vku.mailworkspace` thành `com.mailworkspace` nếu dự án trên máy bạn bỏ cấp thư mục `vku`.)*
-
-## 5. Kịch bản kiểm thử nhanh
-
-1. **Đăng nhập 2 tài khoản mẫu:** Khi khởi chạy lần đầu, Server tự tạo sẵn `alice@gmail.com` và `bob@hotmail.com` (mật khẩu theo `SAMPLE_USER_PASSWORD`, mặc định `12345678`). Mở 2 cửa sổ Client và đăng nhập mỗi bên 1 tài khoản.
-2. **Gửi/nhận thư nội bộ kèm đính kèm:** Từ `alice@gmail.com`, vào **Soạn thư** → chọn kênh **1. TCP/IP Mail Server** → gửi tới `bob@hotmail.com` kèm 1 tệp ảnh/PDF → kiểm tra thư xuất hiện ở **Hộp thư đến** của Bob và mở/xem trước ảnh bình thường.
-3. **Kiểm thử chuyển đổi giao thức IMAP / POP3:** Vào **Cài đặt** → đổi giữa **IMAP (Port 1143)** và **POP3 (Port 1110)** → bấm **Lưu cấu hình TCP/IP** và kiểm tra đồng bộ/xóa mềm thư.
-4. **Kiểm thử Trò chuyện (Chat):** Chuyển sang tab **Trò chuyện**, chọn người đã liên lạc và gửi tin nhắn tức thời (lưu riêng trong bảng `chat_messages`, không làm rác Hộp thư đến).
-5. **Gửi Gmail thật (SMTP TLS 587):** Vào **Cài đặt → Mục 1**, nhập địa chỉ Gmail thật và **App Password 16 ký tự** của Google → bấm **Xác nhận & Lưu** → chuyển sang **Soạn thư** chọn kênh **2. Gmail Thực tế** để gửi ra hòm thư Internet thật.
-
-## 6. Xử lý nhanh các lỗi thường gặp
-
-| Triệu chứng lỗi | Nguyên nhân | Cách khắc phục |
-| :--- | :--- | :--- |
-| `Connection refused: 127.0.0.1:1143` | Chưa chạy Server hoặc Server lỗi DB khi khởi động. | Kiểm tra log trên `MailServerGUI`, đảm bảo Docker container đang chạy và `[EnvConfig]` đã nạp đúng `.env`. |
-| Docker vẫn giữ cổng `5432:5432` hoặc sai user/mật khẩu | Biến môi trường cũ còn lưu trong phiên PowerShell hoặc volume cũ chưa xóa. | Mở PowerShell mới (hoặc chạy `Remove-Item Env:DB_* -ErrorAction SilentlyContinue`), sau đó chạy `docker compose down -v` rồi `docker compose up -d`. |
-| `password authentication failed` trên pgAdmin | Kết nối nhầm cổng `5432` của PostgreSQL cục bộ thay vì `5433` của Docker. | Đổi Port trong pgAdmin sang `5433` và kiểm tra khớp `DB_USER` / `DB_PASSWORD` trong `.env`. |
-| VS Code báo lỗi đỏ giả sau khi đổi tên file/package | Cache của Java Language Server bị cũ. | Nhấn `Ctrl + Shift + P` → chạy **Java: Clean Java Language Server Workspace**. |
