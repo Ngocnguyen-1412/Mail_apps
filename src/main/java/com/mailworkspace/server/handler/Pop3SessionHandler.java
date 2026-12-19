@@ -18,10 +18,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
-/**
- * Xử lý phiên kết nối POP3 chuẩn trên cổng 1110.
- * Hỗ trợ: USER, PASS, STAT, LIST, RETR <email_id>, DELE <email_id>, NOOP, QUIT.
- */
 public class Pop3SessionHandler implements Runnable {
     private final Socket clientSocket;
     private final UserRepository userRepo;
@@ -145,7 +141,7 @@ public class Pop3SessionHandler implements Runnable {
     }
 
     private void handleDele(int emailId, PrintWriter out) throws Exception {
-        boolean ok = emailRepo.markDeleted(emailId, authenticatedEmail);
+        boolean ok = emailRepo.markDeleted(emailId, authenticatedEmail, "INBOX");
         if (ok) {
             ServerMonitorService.getInstance().recordActivity(authenticatedEmail, "POP3", remoteIp);
             ServerMonitorService.getInstance().logInfo("POP3", authenticatedEmail, "Xóa mềm thư #" + emailId + " qua POP3 DELE");

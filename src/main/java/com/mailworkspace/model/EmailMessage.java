@@ -5,11 +5,10 @@ import com.mailworkspace.util.ValidationUtil;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
-/**
- * Thực thể ánh xạ 1-1 với bảng emails trong PostgreSQL.
- */
 public class EmailMessage {
     private int emailId;
     private String senderEmail;
@@ -23,8 +22,11 @@ public class EmailMessage {
     private boolean deletedByRecipient;
     private boolean hasAttachment;
     private String attachmentSummary = "";
+    private String batchId = "";
     private LocalDateTime sentAt;
     private List<EmailAttachment> attachments = new ArrayList<>();
+    private List<String> recipients = new ArrayList<>();
+    private List<Integer> groupedEmailIds = new ArrayList<>();
 
     public EmailMessage() {
     }
@@ -123,6 +125,55 @@ public class EmailMessage {
 
     public void setAttachmentSummary(String attachmentSummary) {
         this.attachmentSummary = attachmentSummary;
+    }
+
+    public String getBatchId() {
+        return batchId == null ? "" : batchId;
+    }
+
+    public void setBatchId(String batchId) {
+        this.batchId = batchId == null ? "" : batchId;
+    }
+
+    public List<String> getRecipients() {
+        return recipients;
+    }
+
+    public void setRecipients(List<String> recipients) {
+        this.recipients = (recipients == null) ? new ArrayList<>() : new ArrayList<>(recipients);
+    }
+
+    public List<Integer> getGroupedEmailIds() {
+        return groupedEmailIds;
+    }
+
+    public void setGroupedEmailIds(List<Integer> groupedEmailIds) {
+        this.groupedEmailIds = (groupedEmailIds == null) ? new ArrayList<>() : new ArrayList<>(groupedEmailIds);
+    }
+
+    @JsonIgnore
+    public List<String> getEffectiveRecipients() {
+        Set<String> unique = new LinkedHashSet<>();
+        if (recipients != null) {
+            for (String r : recipients) {
+                String n = ValidationUtil.normalizeEmail(r);
+                if (!n.isEmpty()) {
+                    unique.add(n);
+                }
+            }
+        }
+        if (unique.isEmpty()) {
+            String single = ValidationUtil.normalizeEmail(recipientEmail);
+            if (!single.isEmpty()) {
+                unique.add(single);
+            }
+        }
+        return new ArrayList<>(unique);
+    }
+
+    @JsonIgnore
+    public boolean isGroupedBatch() {
+        return getEffectiveRecipients().size() > 1;
     }
 
     public LocalDateTime getSentAt() {

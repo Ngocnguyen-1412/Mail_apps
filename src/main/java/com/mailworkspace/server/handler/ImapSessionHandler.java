@@ -21,6 +21,7 @@ import com.mailworkspace.repository.EmailRepository;
 import com.mailworkspace.repository.UserRepository;
 import com.mailworkspace.server.ServerMonitorService;
 import com.mailworkspace.util.JsonUtil;
+import com.mailworkspace.util.MailUiLogicUtil;
 import com.mailworkspace.util.ValidationUtil;
 
 public class ImapSessionHandler implements Runnable {
@@ -279,8 +280,18 @@ public class ImapSessionHandler implements Runnable {
         String email = ValidationUtil.normalizeEmail(parts[1]);
         String keyword = parts.length >= 3 ? parts[2] : "";
         ServerMonitorService.getInstance().recordActivity(email, "IMAP", remoteIp);
-        List<EmailMessage> list = emailRepo.findSentByEmail(email, keyword);
-        sendLine(out, "RES_SENT|" + JsonUtil.toJson(list));
+        List<EmailMessage> raw = emailRepo.findSentByEmail(email, "");
+        List<EmailMessage> grouped = MailUiLogicUtil.groupSentEmails(raw);
+        if (keyword != null && !keyword.isBlank()) {
+            List<EmailMessage> filtered = new ArrayList<>();
+            for (EmailMessage m : grouped) {
+                if (MailUiLogicUtil.matchesEmailQuery(m, keyword)) {
+                    filtered.add(m);
+                }
+            }
+            grouped = filtered;
+        }
+        sendLine(out, "RES_SENT|" + JsonUtil.toJson(grouped));
     }
 
     private void handleRetr(int emailId, PrintWriter out) throws Exception {
@@ -334,10 +345,12 @@ public class ImapSessionHandler implements Runnable {
         }
         int emailId = Integer.parseInt(parts[1].trim());
         String actorEmail = ValidationUtil.normalizeEmail(parts[2]);
-        boolean ok = emailRepo.markDeleted(emailId, actorEmail);
+        String folder = parts.length >= 4 ? parts[3].trim() : "";
+        boolean ok = emailRepo.markDeleted(emailId, actorEmail, folder);
         if (ok) {
             ServerMonitorService.getInstance().recordActivity(actorEmail, "IMAP", remoteIp);
-            ServerMonitorService.getInstance().logInfo("IMAP", actorEmail, "Xóa mềm thư #" + emailId);
+            String label = folder.isBlank() ? "" : (" [" + folder + "]");
+            ServerMonitorService.getInstance().logInfo("IMAP", actorEmail, "Xóa mềm thư #" + emailId + label);
         }
         sendLine(out, ok ? "DEL_OK" : "DEL_ERR|Không xóa được thư #" + emailId);
     }

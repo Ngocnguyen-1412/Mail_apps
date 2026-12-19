@@ -99,9 +99,11 @@ public final class DatabaseConfig {
                     is_deleted_by_recipient BOOLEAN DEFAULT FALSE,
                     has_attachment BOOLEAN DEFAULT FALSE,
                     attachment_summary VARCHAR(255) DEFAULT '',
+                    batch_id VARCHAR(64) DEFAULT '',
                     sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """,
+                "ALTER TABLE emails ADD COLUMN IF NOT EXISTS batch_id VARCHAR(64) DEFAULT ''",
                 """
                 CREATE TABLE IF NOT EXISTS attachments (
                     attachment_id SERIAL PRIMARY KEY,
@@ -150,6 +152,7 @@ public final class DatabaseConfig {
                 """,
                 "CREATE INDEX IF NOT EXISTS idx_emails_recipient ON emails(recipient_email, is_deleted_by_recipient, sent_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails(sender_email, is_deleted_by_sender, sent_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_emails_sender_batch ON emails(sender_email, batch_id)",
                 "CREATE INDEX IF NOT EXISTS idx_attachments_email ON attachments(email_id)",
                 "CREATE INDEX IF NOT EXISTS idx_chat_participants ON chat_messages(sender_email, receiver_email, sent_at ASC)",
                 "CREATE INDEX IF NOT EXISTS idx_chat_groups_creator ON chat_groups(created_by)",

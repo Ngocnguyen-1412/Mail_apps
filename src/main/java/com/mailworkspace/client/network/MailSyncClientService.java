@@ -276,9 +276,16 @@ public class MailSyncClientService {
     }
 
     public boolean deleteMail(int emailId, String actorEmail, String receiveProtocol, String plainPassword) {
+        return deleteMail(emailId, actorEmail, receiveProtocol, plainPassword, "");
+    }
+
+    public boolean deleteMail(int emailId, String actorEmail, String receiveProtocol, String plainPassword, String folder) {
         lastErrorMessage = "";
+        String safeFolder = folder == null ? "" : folder.trim().toUpperCase();
         try {
-            if ("POP3".equalsIgnoreCase(receiveProtocol) && plainPassword != null && !plainPassword.isEmpty()) {
+            if (!"SENT".equals(safeFolder)
+                    && "POP3".equalsIgnoreCase(receiveProtocol)
+                    && plainPassword != null && !plainPassword.isEmpty()) {
                 try (Socket socket = new Socket()) {
                     socket.connect(new InetSocketAddress(serverHost, pop3Port), ServerProperties.SOCKET_CONNECT_TIMEOUT_MS);
                     socket.setSoTimeout(ServerProperties.SOCKET_READ_TIMEOUT_MS);
@@ -303,8 +310,16 @@ public class MailSyncClientService {
                     }
                 }
             }
-            String resp = sendImapCmd("MAIL_DEL|" + emailId + "|" + ValidationUtil.normalizeEmail(actorEmail));
-            return "DEL_OK".equals(resp);
+            String cmd = "MAIL_DEL|" + emailId + "|" + ValidationUtil.normalizeEmail(actorEmail);
+            if (!safeFolder.isEmpty()) {
+                cmd = cmd + "|" + safeFolder;
+            }
+            String resp = sendImapCmd(cmd);
+            if ("DEL_OK".equals(resp)) {
+                return true;
+            }
+            lastErrorMessage = (resp != null && resp.contains("|")) ? resp.substring(resp.indexOf('|') + 1) : String.valueOf(resp);
+            return false;
         } catch (Exception ex) {
             lastErrorMessage = ex.getMessage();
             return false;
